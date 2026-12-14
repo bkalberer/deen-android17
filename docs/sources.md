@@ -9,16 +9,17 @@ and it writes nothing.
 | **Moto G7 (river) firmware** | `TIMBR_RIVER_QPUS30.52-33-11` (Android 10, kernel 4.9) | Camera stack, OMX video, chromatix, gpu mapper |
 | **Moto G10 (capri) audio HAL** | `msi-user-11-RRBS31.Q1-3-58-16-f94c93-release-keys`, 3 files, from the public dump at dumps.tadiphone.dev | audio@6.0 and effect@6.0 HAL implementations |
 | **LineageOS 24 GSI** | eyzner `lineage-24.0-20261210-UNOFFICIAL-EXT4-arm64_buN4.img` (arm64, A/B, **EXT4**; the EROFS build can't be used, 4.9 has no EROFS) | The system image, and its `com.android.vndk.v30.apex` (audio 6.0 interface libs, `libmedia_helper`) |
-| **TWRP** for deen | any TWRP that boots on deen and can mount `vendor_b` | Install, backups |
+| **TWRP** for deen | Vhmit's unofficial `twrp-deen-3.7.0_9.0.img` (tested). 3.6.1 also worked. | Install, backups |
 
-<!-- TODO(maintainer): add download links for each of these before publishing: -->
 - Pixel Experience 12.1: https://sourceforge.net/projects/moto-one-deen/files/PixelExperience-12/
   (`PixelExperience_Plus_deen-12.1-20220704-1434-UNOFFICIAL.zip`, 1.1 GB, sha256
   `17d254bc2553f326c181636a3408399231299094bd4bb82ac485ed1cd5df5af4`). SourceForge only serves it
   to a browser. Keep a copy: nothing here can be rebuilt without this exact build.
 - LineageOS 24 GSI: https://github.com/eyzner/LineageOS-GSI/releases/tag/lineage-24.0-20261210
   (`.img.xz`, sha256 `ba4dceea7c5275c2bb3769bb171f6c3a5df676f22de19a9c0a75bc14b168b02b`; `xz -dk` it)
-- TWRP: **TODO: link**
+- TWRP: https://xdaforums.com/t/twrp-3-7-0-9-0-unofficial-for-motorola-one-deen.4802102/
+  (`twrp-deen-3.7.0_9.0.img`, 24.7 MB, sha256
+  `b519fec830b0f14ca47282292592d866c61e98aba7fce9a8f2b360fd8af252b7`; the image only, not the installer zip)
 - River firmware: search for the exact build name above on a Motorola firmware mirror.
 - Capri files: `vendor/tools/fetch_capri.sh capri` downloads them.
 

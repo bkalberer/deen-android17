@@ -20,7 +20,14 @@ slot b: boot_b = 4.9 kernel + Pixel Experience ramdisk (only used for recovery b
 
 1. Install the **Pixel Experience 12.1** ROM (see [sources.md](sources.md)) on slot b, following its own instructions.
 2. Boot it once.
-3. Boot TWRP on slot a.
+3. Put TWRP on slot a and boot it, from fastboot:
+   ```sh
+   fastboot flash boot_a twrp-deen-3.7.0_9.0.img
+   fastboot --set-active=a
+   fastboot reboot
+   ```
+   Name `boot_a` explicitly. The TWRP thread's `fastboot flash boot` writes the *active* slot,
+   which may be b. You can try it first without writing anything: `fastboot boot twrp-deen-3.7.0_9.0.img`.
 4. Back up `vendor_b` and `boot_b` exactly as described in [sources.md](sources.md#getting-the-raw-images).
 
 ## 1. Build machine
@@ -59,7 +66,7 @@ The zip and `build/system.img` contain proprietary files from your downloads. Do
 
 ## 3. Flash
 
-1. Boot TWRP (slot a). **Format data**: Wipe > Format Data > type `yes`. The aosp_deen
+1. Boot TWRP (slot a). **Format data**: Wipe > Format Data > type `yes`. The Pixel Experience
    userdata is encrypted, the new fstab mounts it unencrypted, and the zip needs a writable
    `/sdcard` for its backup. Then restart TWRP so it sees the fresh `/data`. With slot a active,
    Reboot > System boots TWRP again; Moto's bootloader ignores "reboot recovery".
