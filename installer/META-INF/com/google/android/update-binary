@@ -1,0 +1,96 @@
+#!/sbin/sh
+# deen Android 17 vendor installer (TWRP).
+#
+# Writes the files listed in payload/install.tsv onto vendor_<slot>, with owner, mode and SELinux
+# label, after backing the whole vendor partition up to /sdcard. Optionally flashes boot.img.
+#
+# Target slot: the slot TWRP is NOT running from (TWRP on _a -> ROM on _b). Override by putting
+# "slot_a" or "slot_b" in the zip file name.
+OUTFD=$2
+ZIP=$3
+ui_print() { echo "ui_print $*" >> /proc/self/fd/$OUTFD; echo "ui_print" >> /proc/self/fd/$OUTFD; }
+abort() { ui_print "ERROR: $*"; umount /tmp/deenv 2>/dev/null; exit 1; }
+
+ui_print "deen Android 17 vendor installer"
+
+dev=$(getprop ro.product.device); [ -z "$dev" ] && dev=$(getprop ro.build.product)
+case "$dev" in *deen*) ;; *) abort "this zip is only for the Motorola One (deen), not '$dev'";; esac
+
+cur=$(getprop ro.boot.slot_suffix)
+case "$ZIP" in
+  *slot_a*) T=_a ;;
+  *slot_b*) T=_b ;;
+  *) case "$cur" in _a) T=_b ;; _b) T=_a ;; *) abort "cannot tell the current slot; put slot_a or slot_b in the zip name";; esac ;;
+esac
+ui_print "TWRP slot: ${cur:-?}   target slot: $T"
+
+BLK=/dev/block/bootdevice/by-name
+VEND=$BLK/vendor$T
+[ -e "$VEND" ] || abort "$VEND not found"
+
+W=/tmp/deeninst
+rm -rf $W; mkdir -p $W
+cd $W || abort "no $W"
+# Whole zip: TWRP's busybox unzip ignores wildcards like 'payload/*'.
+unzip -o "$ZIP" >/dev/null 2>&1 || abort "cannot unzip $ZIP (is there 100 MB free in /tmp?)"
+[ -f payload/install.tsv ] || abort "payload/install.tsv missing from zip"
+
+# ---- 1. full vendor backup -------------------------------------------------------------------
+BK=/sdcard/deen-backup
+mkdir -p $BK
+STAMP=$(date +%Y%m%d-%H%M%S)
+ui_print "Backing up vendor$T to $BK/vendor${T}-$STAMP.img ..."
+dd if=$VEND of=$BK/vendor${T}-$STAMP.img bs=4194304 2>/dev/null || abort "backup failed (is /sdcard mounted and is there 600 MB free?)"
+if [ -f boot.img ]; then
+  dd if=$BLK/boot$T of=$BK/boot${T}-$STAMP.img bs=4194304 2>/dev/null || abort "boot backup failed"
+fi
+
+# ---- 2. mount and check this is the expected base vendor -------------------------------------
+mkdir -p /tmp/deenv
+umount /tmp/deenv 2>/dev/null
+mount -t ext4 -o rw $VEND /tmp/deenv || abort "cannot mount $VEND"
+V=/tmp/deenv
+# Each file below must be either the stock aosp_deen 12L version or our already-patched one.
+while read f stock ours; do
+  m=$(md5sum "$V/$f" 2>/dev/null | cut -d' ' -f1)
+  [ "$m" = "$stock" ] || [ "$m" = "$ours" ] || abort "vendor$T/$f is neither stock nor patched ($m). Wrong base vendor? See docs/install.md"
+done <<'EOF'
+build.prop 0ab30383bf6b8bf246be186aa2379e49 5dcceb74255590c0d2262b71b3fac4a2
+etc/init/hw/init.mmi.usb.rc e5e84366905b05accc1d417cb608f559 dff13c22e7dd9849922e0cd7209e4fe5
+etc/fstab.qcom de07d42114a0256f20708e8468fbc14d ed69066c2fbb4f687146f8fe5f2f8a9d
+etc/init/hw/init.target.rc 50c822f9351f0bf95d9cad721395bbbb 3b5c0d8dbeb7a1d351821d9ff44e6c09
+etc/selinux/vendor_sepolicy.cil 9a69c4be7800dd9692a6a1a11fbad77e 4866b5b06f4d66cabc99c555d7b9342b
+etc/vintf/manifest.xml 9fc01fcd2a5dad0caf8e646b79b2d5ae c2455c2701e61fb8997dafd8dbb73512
+lib64/hw/android.hardware.keymaster@3.0-impl-qti.so 7e72c65055802acc17c12cdd391859cf 5fdb5f7eb0172934f7be5471e1cca11a
+EOF
+ui_print "Base vendor OK"
+
+# ---- 3. install files ------------------------------------------------------------------------
+mkdir -p $V/etc/deen && chown 0:0 $V/etc/deen && chmod 0755 $V/etc/deen && chcon u:object_r:vendor_configs_file:s0 $V/etc/deen
+n=0
+grep -v '^#' payload/install.tsv | while IFS="$(printf '\t')" read path md5 uid gid mode ctx recipe; do
+  [ -n "$path" ] || continue
+  src=payload/$path
+  [ "$(md5sum "$src" | cut -d' ' -f1)" = "$md5" ] || { echo "BADMD5 $path" > $W/fail; break; }
+  d=$(dirname "$V/$path")
+  [ -d "$d" ] || mkdir -p "$d"
+  cat "$src" > "$V/$path" || { echo "WRITE $path" > $W/fail; break; }
+  chown $uid:$gid "$V/$path"; chmod $mode "$V/$path"; chcon "$ctx" "$V/$path"
+  n=$((n+1)); echo $n > $W/count
+done
+[ -f $W/fail ] && abort "install stopped at $(cat $W/fail); restore with docs/recovery.md"
+sync
+ui_print "Installed $(cat $W/count) files on vendor$T"
+umount $V
+
+# ---- 4. optional boot image -----------------------------------------------------------------
+if [ -f boot.img ]; then
+  ui_print "Flashing boot.img to boot$T"
+  dd if=boot.img of=$BLK/boot$T bs=4194304 2>/dev/null || abort "boot flash failed"
+fi
+
+rm -rf $W
+ui_print "Done. Backups are in $BK."
+ui_print "Next: flash the GSI to system$T if you have not (see docs/install.md),"
+ui_print "then select slot ${T#_} in fastboot and reboot."
+exit 0

@@ -1,0 +1,6 @@
+# deen: AIDL lights HAL (Android 17 LightsService dropped the HIDL light@2.0 fallback)
+service vendor.light-deen /vendor/bin/hw/android.hardware.light-service.deen
+    class hal
+    user system
+    group system
+    shutdown critical

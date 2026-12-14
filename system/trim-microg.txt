@@ -1,0 +1,20 @@
+# Paths removed from the LineageOS 24 GSI (eyzner 20261210) for deen with microG.
+# deen's system partition is 2.5 GiB; this build's contents are ~2.9 GB.
+
+# VNDK snapshots: deen's vendor (aosp_deen 12L) is VNDK 32, so only v32 is used at runtime.
+# (prepare.py takes the v30 audio libs from the GSI before this trim runs on a copy.)
+/system/system_ext/apex/com.android.vndk.v28.apex
+/system/system_ext/apex/com.android.vndk.v29.apex
+/system/system_ext/apex/com.android.vndk.v30.apex
+/system/system_ext/apex/com.android.vndk.v31.apex
+/system/system_ext/apex/com.android.vndk.v33.apex
+/system/system_ext/apex/com.android.vndk.v34.apex
+
+# Google apps option of the setup wizard (microG is used instead)
+/system/product/apex/com.google.android.gmssystem.prodvic.apex
+/system/product/priv-app/Phonesky
+/system/product/priv-app/GooglePartnerSetup
+
+# IMS payloads for other SoC vendors (deen is Qualcomm)
+/system/product/etc/gsi_payloads/ims/mediatek.apk
+/system/product/etc/gsi_payloads/ims/unisoc.apk

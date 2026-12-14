@@ -1,0 +1,15 @@
+This repository is licensed in two parts.
+
+1. kernel/deen-android17.patch, kernel/deen_defconfig, kernel/patchers/ and the device tree
+   sources they add are derived from the Linux kernel. They are licensed under the GNU General
+   Public License, version 2 (GPL-2.0-only). Full text: LICENSES/GPL-2.0.txt
+
+2. Everything else (scripts, system/deen_init1, vendor/hals, installer, docs) is licensed under
+   the Apache License, Version 2.0. Full text: LICENSES/Apache-2.0.txt
+   Unless required by applicable law or agreed to in writing, software distributed under the
+   License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+   either express or implied. See the License for the specific language governing permissions
+   and limitations under the License.
+
+Flashing modified software can make a device unusable and erase its data. You do so at your
+own risk.

@@ -1,0 +1,10 @@
+--- a/etc/init/hw/init.target.rc
++++ b/etc/init/hw/init.target.rc
+@@ -104,6 +104,7 @@
+ 
+ #start camera server as daemon
+ service qcamerasvr /system/vendor/bin/mm-qcamera-daemon
++    disabled  # deen: daemonless G7 camera stack (HAL loads mct shimlayer)
+     class late_start
+     user camera
+     group camera system inet input graphics

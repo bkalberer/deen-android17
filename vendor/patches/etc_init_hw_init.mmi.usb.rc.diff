@@ -1,0 +1,20 @@
+--- a/etc/init/hw/init.mmi.usb.rc
++++ b/etc/init/hw/init.mmi.usb.rc
+@@ -64,13 +64,14 @@
+ on load_persist_props_action
+     setprop vendor.usb.config  ${sys.usb.config}
+     setprop persist.vendor.mot.usb.config  ${persist.sys.usb.config:-" "}
+-    setprop persist.vendor.usb.config " "
++    # deen: GSI never restores it  setprop persist.vendor.usb.config " "
+ 
+ on property:sys.boot_completed=*
+     setprop vendor.boot_completed ${sys.boot_completed}
+ 
+-on property:persist.vendor.usb.config=*
+-    setprop persist.sys.usb.config ${persist.vendor.usb.config}
++# deen: blanked persist.sys.usb.config at boot
++#on property:persist.vendor.usb.config=*
++#    setprop persist.sys.usb.config ${persist.vendor.usb.config}
+ 
+ on property:vendor.usb.config=*
+     setprop sys.usb.config ${vendor.usb.config}

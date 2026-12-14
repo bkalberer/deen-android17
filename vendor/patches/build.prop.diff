@@ -1,0 +1,11 @@
+--- a/build.prop
++++ b/build.prop
+@@ -225,3 +225,8 @@
+ # from variable PRODUCT_PROPERTY_OVERRIDES
+ ####################################
+ # end of file
++
++# GSI keymaster compat: must match boot image header (12.0.0, 2022-06)
++ro.vendor.km.release=12
++ro.vendor.km.security_patch=2022-06-01
++

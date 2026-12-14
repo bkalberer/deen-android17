@@ -1,0 +1,29 @@
+--- a/etc/vintf/manifest.xml
++++ b/etc/vintf/manifest.xml
+@@ -6,22 +6,22 @@
+     <hal format="hidl">
+         <name>android.hardware.audio</name>
+         <transport>hwbinder</transport>
+-        <version>4.0</version>
++        <version>6.0</version>
+         <interface>
+             <name>IDevicesFactory</name>
+             <instance>default</instance>
+         </interface>
+-        <fqname>@4.0::IDevicesFactory/default</fqname>
++        <fqname>@6.0::IDevicesFactory/default</fqname>
+     </hal>
+     <hal format="hidl">
+         <name>android.hardware.audio.effect</name>
+         <transport>hwbinder</transport>
+-        <version>4.0</version>
++        <version>6.0</version>
+         <interface>
+             <name>IEffectsFactory</name>
+             <instance>default</instance>
+         </interface>
+-        <fqname>@4.0::IEffectsFactory/default</fqname>
++        <fqname>@6.0::IEffectsFactory/default</fqname>
+     </hal>
+     <hal format="hidl">
+         <name>android.hardware.biometrics.fingerprint</name>

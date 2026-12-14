@@ -1,0 +1,12 @@
+build/
+*.img
+*.zip
+*.apex
+*.raw
+capri/
+payload/
+__pycache__/
+# our own prebuilt binaries are tracked on purpose:
+!vendor/hals/*/prebuilt/*
+# built by system/patch-gsi.sh from deen_init1.c
+system/deen_init1/deen_init1

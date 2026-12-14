@@ -1,0 +1,2294 @@
+diff --git a/arch/arm64/kernel/head.S b/arch/arm64/kernel/head.S
+index 08fe975c8..5c9f0c37f 100644
+--- a/arch/arm64/kernel/head.S
++++ b/arch/arm64/kernel/head.S
+@@ -78,7 +78,7 @@ _head:
+ 	 * its opcode forms the magic "MZ" signature required by UEFI.
+ 	 */
+ 	add	x13, x18, #0x16
+-	b	stext
++	b	deen_early_marker
+ #else
+ 	b	stext				// branch to kernel start, magic
+ 	.long	0				// reserved
+@@ -202,6 +202,30 @@ section_table:
+ 	 * correctly at this alignment, we must ensure that .text is
+ 	 * placed at a 4k boundary in the Image to begin with.
+ 	 */
++	/* deen bring-up: runs from the first page of the Image. Writes the text
++	 * 4.9-HDR-OK into the stock 3.18 pstore console zone (0xef03f800), then
++	 * continues to stext (which overwrites it with 4.9-entered). */
++deen_early_marker:
++	movz	x9, #0xf800
++	movk	x9, #0xef03, lsl #16
++	movz	w10, #0x4244
++	movk	w10, #0x4347, lsl #16		// sig "DBGC"
++	str	w10, [x9]
++	mov	w10, #12
++	str	w10, [x9, #4]			// start
++	str	w10, [x9, #8]			// size
++	movz	w10, #0x2e34
++	movk	w10, #0x2039, lsl #16		// "4.9 "
++	str	w10, [x9, #12]
++	movz	w10, #0x4448
++	movk	w10, #0x2052, lsl #16		// "HDR "
++	str	w10, [x9, #16]
++	movz	w10, #0x4b4f
++	movk	w10, #0x0a21, lsl #16		// "OK!" + newline
++	str	w10, [x9, #20]
++	dsb	sy
++	b	stext
++
+ 	.align 12
+ efi_header_end:
+ #endif
+@@ -219,6 +243,27 @@ efi_header_end:
+ 	 *  x19/x20    __primary_switch()         callee preserved temp registers
+ 	 */
+ ENTRY(stext)
++	/* deen bring-up: MMU/caches are off here. Write the text 4.9-entered into the
++	 * stock 3.18 pstore console zone (0xef03f800) in persistent_ram format so
++	 * TWRP's pstore shows whether this kernel was ever entered. */
++	movz	x9, #0xf800
++	movk	x9, #0xef03, lsl #16
++	movz	w10, #0x4244
++	movk	w10, #0x4347, lsl #16		// sig "DBGC"
++	str	w10, [x9]
++	mov	w10, #12
++	str	w10, [x9, #4]			// start
++	str	w10, [x9, #8]			// size
++	movz	w10, #0x2e34
++	movk	w10, #0x2039, lsl #16		// "4.9 "
++	str	w10, [x9, #12]
++	movz	w10, #0x6e65
++	movk	w10, #0x6574, lsl #16		// "ente"
++	str	w10, [x9, #16]
++	movz	w10, #0x6572
++	movk	w10, #0x0a64, lsl #16		// "red" + newline
++	str	w10, [x9, #20]
++	dsb	sy
+ 	bl	preserve_boot_args
+ 	bl	el2_setup			// Drop to EL1, w0=cpu_boot_mode
+ 	adrp	x23, __PHYS_OFFSET
+diff --git a/arch/arm64/kernel/ptrace.c b/arch/arm64/kernel/ptrace.c
+index 7990377db..2bca1bf42 100644
+--- a/arch/arm64/kernel/ptrace.c
++++ b/arch/arm64/kernel/ptrace.c
+@@ -1352,8 +1352,40 @@ static void tracehook_report_syscall(struct pt_regs *regs,
+ 	regs->regs[regno] = saved_reg;
+ }
+ 
++extern bool deen_initdebug;
++static void deen_print_ubuf(unsigned long fd, unsigned long p, unsigned long len)
++{
++	char b[240];
++	unsigned long n = min_t(unsigned long, len, sizeof(b) - 1), i;
++
++	if (copy_from_user(b, (void __user *)p, n))
++		return;
++	for (i = 0; i < n; i++)
++		if (b[i] < 0x20 || b[i] > 0x7e)
++			b[i] = '.';
++	b[n] = 0;
++	pr_emerg("deen-init: fd%lu: %s\n", fd, b);
++}
++
+ asmlinkage int syscall_trace_enter(struct pt_regs *regs)
+ {
++	/* init has no console and no logd yet: show what it tries to say */
++	if (deen_initdebug && is_global_init(current)) {
++		if (regs->syscallno == 64 && regs->regs[0] <= 2)	/* write */
++			deen_print_ubuf(regs->regs[0], regs->regs[1], regs->regs[2]);
++		if (regs->syscallno == 66) {				/* writev */
++			struct iovec iov;
++			unsigned long k;
++
++			for (k = 0; k < min_t(unsigned long, regs->regs[2], 6); k++) {
++				if (copy_from_user(&iov, (void __user *)(regs->regs[1] +
++						   k * sizeof(iov)), sizeof(iov)))
++					break;
++				deen_print_ubuf(regs->regs[0], (unsigned long)iov.iov_base,
++						iov.iov_len);
++			}
++		}
++	}
+ 	if (test_thread_flag(TIF_SYSCALL_TRACE))
+ 		tracehook_report_syscall(regs, PTRACE_SYSCALL_ENTER);
+ 
+@@ -1372,6 +1404,11 @@ asmlinkage int syscall_trace_enter(struct pt_regs *regs)
+ 
+ asmlinkage void syscall_trace_exit(struct pt_regs *regs)
+ {
++	if (deen_initdebug && is_global_init(current) &&
++	    IS_ERR_VALUE((unsigned long)regs->regs[0]))
++		pr_emerg("deen-init: sys %d(%llx, %llx, %llx) = %lld\n",
++			 (int)regs->syscallno, regs->orig_x0, regs->regs[1],
++			 regs->regs[2], (long long)regs->regs[0]);
+ 	audit_syscall_exit(regs);
+ 
+ 	if (test_thread_flag(TIF_SYSCALL_TRACEPOINT))
+diff --git a/drivers/gpu/Makefile b/drivers/gpu/Makefile
+index f4ebf7783..45d8dda21 100644
+--- a/drivers/gpu/Makefile
++++ b/drivers/gpu/Makefile
+@@ -5,3 +5,5 @@ obj-$(CONFIG_TEGRA_HOST1X)	+= host1x/
+ obj-y			+= drm/ vga/
+ obj-$(CONFIG_IMX_IPUV3_CORE)	+= ipu-v3/
+ obj-$(CONFIG_QCOM_KGSL) += msm/
++# deen: gpu_mem tracepoint (Android bpfloader gpuMem.bpf)
++obj-y += trace/
+diff --git a/drivers/gpu/msm/adreno-gpulist.h b/drivers/gpu/msm/adreno-gpulist.h
+index 0a5933432..c94d3ce97 100644
+--- a/drivers/gpu/msm/adreno-gpulist.h
++++ b/drivers/gpu/msm/adreno-gpulist.h
+@@ -237,7 +237,7 @@ static const struct adreno_gpu_core adreno_gpulist[] = {
+ 		.major = 0,
+ 		.minor = 6,
+ 		.patchid = ANY_ID,
+-		.features = ADRENO_PREEMPTION | ADRENO_64BIT |
++		.features = /* deen: no PREEMPTION, old CP fw */ ADRENO_64BIT |
+ 			ADRENO_CONTENT_PROTECTION | ADRENO_CPZ_RETENTION,
+ 		.pm4fw_name = "a530_pm4.fw",
+ 		.pfpfw_name = "a530_pfp.fw",
+diff --git a/drivers/gpu/msm/adreno_ringbuffer.c b/drivers/gpu/msm/adreno_ringbuffer.c
+index 348753ba5..58e012fd6 100644
+--- a/drivers/gpu/msm/adreno_ringbuffer.c
++++ b/drivers/gpu/msm/adreno_ringbuffer.c
+@@ -351,7 +351,7 @@ int adreno_ringbuffer_probe(struct adreno_device *adreno_dev, bool nopreempt)
+ 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
+ 	struct adreno_gpudev *gpudev = ADRENO_GPU_DEVICE(adreno_dev);
+ 	int i;
+-	unsigned int priv = KGSL_MEMDESC_RANDOM | KGSL_MEMDESC_PRIVILEGED;
++	unsigned int priv = KGSL_MEMDESC_RANDOM; /* deen: CP fw writes rptr unprivileged */
+ 	int status = -ENOMEM;
+ 
+ 	if (!adreno_is_a3xx(adreno_dev)) {
+diff --git a/drivers/media/media-device.c b/drivers/media/media-device.c
+index 73a2dba47..0072129e1 100644
+--- a/drivers/media/media-device.c
++++ b/drivers/media/media-device.c
+@@ -81,6 +81,65 @@ static long media_device_get_info(struct media_device *dev, void *arg)
+ 	return 0;
+ }
+ 
++/*
++ * deen: the 3.18-era camera blobs enumerate entities with id = 1, 2, 3...
++ * and no NEXT flag. Since 4.5 entity ids share one id space with pads and
++ * links, so those ids are not consecutive and enumeration stops early.
++ * For MEDIA_IOC_ENUM_ENTITIES only, fall back to "the id-th entity".
++ */
++#include <linux/moduleparam.h>
++/* runtime switches: /sys/module/media/parameters/deen_legacy_{index,desc} */
++static bool deen_legacy_index = true;
++module_param(deen_legacy_index, bool, 0644);
++static bool deen_legacy_desc = true;
++module_param(deen_legacy_desc, bool, 0644);
++
++static struct media_entity *find_entity_legacy(struct media_device *mdev, u32 id)
++{
++	struct media_entity *entity;
++	u32 n = 0;
++
++	if (!deen_legacy_index) {	/* stock 4.9: exact id match */
++		media_device_for_each_entity(entity, mdev)
++			if (media_entity_id(entity) == id)
++				return entity;
++		return NULL;
++	}
++	media_device_for_each_entity(entity, mdev)
++		if (++n == id)
++			return entity;
++	return NULL;
++}
++
++/*
++ * deen: those blobs also match entities the 3.18 way: type
++ * MEDIA_ENT_T_DEVNODE_V4L / MEDIA_ENT_T_V4L2_SUBDEV (0x20000) plus the msm
++ * group in group_id (vnode 2, subdevs 0..22 with CSID=1, BUF_MNGR=13). The
++ * 4.9 msm camera driver keeps that group in ent->function instead, offset by
++ * MSM_CAMERA_SUBDEV_BASE and with CSID/BUF_MNGR swapped.
++ */
++#define DEEN_MSM_SUBDEV_BASE	(MEDIA_ENT_F_OLD_BASE + 0xF00)
++static void legacy_entity_desc(struct media_entity *ent,
++			       struct media_entity_desc *entd, u32 id)
++{
++	u32 f = ent->function;
++
++	entd->id = id;
++	if (f == MEDIA_ENT_F_IO_V4L) {
++		entd->type = MEDIA_ENT_F_IO_V4L;
++		entd->group_id = 2;	/* 3.18 QCAMERA_VNODE_GROUP_ID */
++	} else if (f >= DEEN_MSM_SUBDEV_BASE && f <= DEEN_MSM_SUBDEV_BASE + 22) {
++		u32 g = f - DEEN_MSM_SUBDEV_BASE;
++
++		if (g == 13)
++			g = 1;
++		else if (g == 1)
++			g = 13;
++		entd->type = MEDIA_ENT_F_OLD_SUBDEV_BASE;
++		entd->group_id = g;
++	}
++}
++
+ static struct media_entity *find_entity(struct media_device *mdev, u32 id)
+ {
+ 	struct media_entity *entity;
+@@ -102,8 +161,12 @@ static long media_device_enum_entities(struct media_device *mdev, void *arg)
+ {
+ 	struct media_entity_desc *entd = arg;
+ 	struct media_entity *ent;
++	u32 req_id = entd->id;
+ 
+-	ent = find_entity(mdev, entd->id);
++	if (entd->id & MEDIA_ENT_ID_FLAG_NEXT)
++		ent = find_entity(mdev, entd->id);
++	else
++		ent = find_entity_legacy(mdev, entd->id);
+ 	if (ent == NULL)
+ 		return -EINVAL;
+ 
+@@ -139,6 +202,8 @@ static long media_device_enum_entities(struct media_device *mdev, void *arg)
+ 	}
+ 
+ 	memcpy(&entd->raw, &ent->info, sizeof(ent->info));
++	if (deen_legacy_desc && !(req_id & MEDIA_ENT_ID_FLAG_NEXT))
++		legacy_entity_desc(ent, entd, req_id);
+ 
+ 	return 0;
+ }
+diff --git a/drivers/media/platform/msm/camera_v2/sensor/flash/msm_flash.c b/drivers/media/platform/msm/camera_v2/sensor/flash/msm_flash.c
+index 25ba48037..e6b8cfef4 100644
+--- a/drivers/media/platform/msm/camera_v2/sensor/flash/msm_flash.c
++++ b/drivers/media/platform/msm/camera_v2/sensor/flash/msm_flash.c
+@@ -113,6 +113,9 @@ static int32_t msm_torch_create_classdev(struct platform_device *pdev,
+ 		return -EINVAL;
+ 	}
+ 
++	if (msm_torch_led[0].dev)	/* deen: already owned by the rear node */
++		return 0;
++
+ 	for (i = 0; i < fctrl->torch_num_sources; i++) {
+ 		if (fctrl->torch_trigger[i]) {
+ 			torch_trigger = fctrl->torch_trigger[i];
+@@ -1012,9 +1015,34 @@ static int32_t msm_flash_get_pmic_source_info(
+ 		if (!rc) {
+ 			CDBG("switch trigger %s\n",
+ 				fctrl->switch_trigger_name);
+-			led_trigger_register_simple(
+-				fctrl->switch_trigger_name,
+-				&fctrl->switch_trigger);
++			int k;
++			static struct {
++				const char *name;
++				struct led_trigger *trig;
++			} deen_shared_switch[4];
++
++			for (k = 0; k < ARRAY_SIZE(deen_shared_switch); k++)
++				if (deen_shared_switch[k].trig &&
++				    !strcmp(deen_shared_switch[k].name,
++					    fctrl->switch_trigger_name)) {
++					fctrl->switch_trigger =
++						deen_shared_switch[k].trig;
++					break;
++				}
++			if (!fctrl->switch_trigger) {
++				led_trigger_register_simple(
++					fctrl->switch_trigger_name,
++					&fctrl->switch_trigger);
++				for (k = 0; k < ARRAY_SIZE(deen_shared_switch);
++				     k++)
++					if (!deen_shared_switch[k].trig) {
++						deen_shared_switch[k].name =
++						    fctrl->switch_trigger_name;
++						deen_shared_switch[k].trig =
++						    fctrl->switch_trigger;
++						break;
++					}
++			}
+ 		}
+ 	}
+ 
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index fd01bc647..d80c2222e 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -94,3 +94,5 @@ $(obj)/lkdtm_rodata_objcopy.o: $(obj)/lkdtm_rodata.o FORCE
+ 	$(call if_changed,objcopy)
+ obj-$(CONFIG_OKL4_LINK_SHBUF)    += okl4-link-shbuf.o
+ obj-$(CONFIG_DROPBOX) += dropbox.o
++obj-y += deen_hb.o
++obj-y += deen_dualrole.o
+diff --git a/drivers/power/supply/qcom/qpnp-smbcharger.c b/drivers/power/supply/qcom/qpnp-smbcharger.c
+index 7e1213120..3530e70fa 100644
+--- a/drivers/power/supply/qcom/qpnp-smbcharger.c
++++ b/drivers/power/supply/qcom/qpnp-smbcharger.c
+@@ -4504,7 +4504,8 @@ static int smbchg_change_usb_supply_type(struct smbchg_chip *chip,
+ 	 * modes, skip all BC 1.2 current if external typec is supported.
+ 	 * Note: for SDP supporting current based on USB notifications.
+ 	 */
+-	if (chip->typec_psy && (type != POWER_SUPPLY_TYPE_USB))
++	if (chip->typec_psy && (type != POWER_SUPPLY_TYPE_USB) &&
++			chip->typec_current_ma > 0)	/* deen: typec may never resolve */
+ 		current_limit_ma = chip->typec_current_ma;
+ 	else if (type == POWER_SUPPLY_TYPE_USB)
+ 		current_limit_ma = DEFAULT_SDP_MA;
+diff --git a/drivers/staging/prima/Kbuild b/drivers/staging/prima/Kbuild
+index 68bf0c010..17fc5238e 100644
+--- a/drivers/staging/prima/Kbuild
++++ b/drivers/staging/prima/Kbuild
+@@ -13,7 +13,7 @@ ifeq ($(KERNEL_BUILD),1)
+ 	WLAN_ROOT := drivers/staging/prima
+ endif
+ 
+-ifeq ($(KERNEL_BUILD), 0)
++ifneq ($(KERNEL_BUILD), 2) # deen: always use the Android feature set
+ # These are configurable via Kconfig for kernel-based builds
+ # Need to explicitly configure for Android-based builds
+ 
+diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
+index 1d06ab4aa..b4bd3be41 100644
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -727,6 +727,7 @@ static void show_smap_vma_flags(struct seq_file *m, struct vm_area_struct *vma)
+ 		[ilog2(VM_HUGETLB)]	= "ht",
+ 		[ilog2(VM_ARCH_1)]	= "ar",
+ 		[ilog2(VM_DONTDUMP)]	= "dd",
++		[ilog2(VM_WIPEONFORK)]	= "wf",
+ #ifdef CONFIG_MEM_SOFT_DIRTY
+ 		[ilog2(VM_SOFTDIRTY)]	= "sd",
+ #endif
+diff --git a/include/linux/bpf.h b/include/linux/bpf.h
+index 0ec79114b..89abfe36f 100644
+--- a/include/linux/bpf.h
++++ b/include/linux/bpf.h
+@@ -46,6 +46,7 @@ struct bpf_map {
+ 	u32 max_entries;
+ 	u32 map_flags;
+ 	u32 pages;
++	u32 id;		/* deen: object id backport */
+ 	bool unpriv_array;
+ 	/* 7 bytes hole */
+ 
+@@ -188,6 +189,7 @@ struct bpf_prog_aux {
+ 	atomic_t refcnt;
+ 	u32 used_map_cnt;
+ 	u32 max_ctx_offset;
++	u32 id;		/* deen: object id backport */
+ 	const struct bpf_verifier_ops *ops;
+ 	struct bpf_map **used_maps;
+ 	struct bpf_prog *prog;
+diff --git a/include/linux/cgroup-defs.h b/include/linux/cgroup-defs.h
+index 27424c24a..d506a98f9 100644
+--- a/include/linux/cgroup-defs.h
++++ b/include/linux/cgroup-defs.h
+@@ -68,6 +68,7 @@ enum {
+ enum {
+ 	CGRP_ROOT_NOPREFIX	= (1 << 1), /* mounted subsystems have no named prefix */
+ 	CGRP_ROOT_XATTR		= (1 << 2), /* supports extended attributes */
++	CGRP_ROOT_CPUSET_V2_MODE = (1 << 4), /* cpuset v2 behavior on v1 hierarchy */
+ };
+ 
+ /* cftype->flags */
+diff --git a/include/linux/mm.h b/include/linux/mm.h
+index e3d72b77d..8511dae5b 100644
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -186,6 +186,7 @@ extern unsigned int kobjsize(const void *objp);
+ #define VM_ACCOUNT	0x00100000	/* Is a VM accounted object */
+ #define VM_NORESERVE	0x00200000	/* should the VM suppress accounting */
+ #define VM_HUGETLB	0x00400000	/* Huge TLB Page VM */
++#define VM_WIPEONFORK	0x00800000	/* Wipe VMA contents in child. */
+ #define VM_ARCH_1	0x01000000	/* Architecture-specific flag */
+ #define VM_ARCH_2	0x02000000
+ #define VM_DONTDUMP	0x04000000	/* Do not include in the core dump */
+diff --git a/include/uapi/asm-generic/mman-common.h b/include/uapi/asm-generic/mman-common.h
+index 8c27db0c5..49e2b1d78 100644
+--- a/include/uapi/asm-generic/mman-common.h
++++ b/include/uapi/asm-generic/mman-common.h
+@@ -58,6 +58,9 @@
+ 					   overrides the coredump filter bits */
+ #define MADV_DODUMP	17		/* Clear the MADV_DONTDUMP flag */
+ 
++#define MADV_WIPEONFORK 18		/* Zero memory on fork, child only */
++#define MADV_KEEPONFORK 19		/* Undo MADV_WIPEONFORK */
++
+ /* compatibility flags */
+ #define MAP_FILE	0
+ 
+diff --git a/include/uapi/linux/bpf.h b/include/uapi/linux/bpf.h
+index 67d7d771a..fef724444 100644
+--- a/include/uapi/linux/bpf.h
++++ b/include/uapi/linux/bpf.h
+@@ -75,6 +75,12 @@ enum bpf_cmd {
+ 	BPF_OBJ_GET,
+ 	BPF_PROG_ATTACH,
+ 	BPF_PROG_DETACH,
++	BPF_PROG_TEST_RUN,
++	BPF_PROG_GET_NEXT_ID,
++	BPF_MAP_GET_NEXT_ID,
++	BPF_PROG_GET_FD_BY_ID,
++	BPF_MAP_GET_FD_BY_ID,
++	BPF_OBJ_GET_INFO_BY_FD,
+ };
+ 
+ enum bpf_map_type {
+@@ -87,6 +93,9 @@ enum bpf_map_type {
+ 	BPF_MAP_TYPE_PERCPU_ARRAY,
+ 	BPF_MAP_TYPE_STACK_TRACE,
+ 	BPF_MAP_TYPE_CGROUP_ARRAY,
++	BPF_MAP_TYPE_LRU_HASH,
++	BPF_MAP_TYPE_LRU_PERCPU_HASH,
++	BPF_MAP_TYPE_LPM_TRIE,
+ };
+ 
+ enum bpf_prog_type {
+@@ -206,6 +215,45 @@ union bpf_attr {
+ 		__u32		attach_type;
+ 		__u32		attach_flags;
+ 	};
++
++	struct { /* anonymous struct used by BPF_*_GET_*_ID (deen backport) */
++		union {
++			__u32		start_id;
++			__u32		prog_id;
++			__u32		map_id;
++		};
++		__u32		next_id;
++		__u32		open_flags;
++	};
++
++	struct { /* anonymous struct used by BPF_OBJ_GET_INFO_BY_FD */
++		__u32		bpf_fd;
++		__u32		info_len;
++		__aligned_u64	info;
++	} info;
++} __attribute__((aligned(8)));
++
++#ifndef BPF_TAG_SIZE
++#define BPF_TAG_SIZE	8
++#endif
++
++struct bpf_prog_info {
++	__u32 type;
++	__u32 id;
++	__u8  tag[BPF_TAG_SIZE];
++	__u32 jited_prog_len;
++	__u32 xlated_prog_len;
++	__aligned_u64 jited_prog_insns;
++	__aligned_u64 xlated_prog_insns;
++} __attribute__((aligned(8)));
++
++struct bpf_map_info {
++	__u32 type;
++	__u32 id;
++	__u32 key_size;
++	__u32 value_size;
++	__u32 max_entries;
++	__u32 map_flags;
+ } __attribute__((aligned(8)));
+ 
+ /* integer value in 'imm' field of BPF_CALL instruction selects which helper
+diff --git a/init/main.c b/init/main.c
+index 32c27795c..c2e04dc0d 100644
+--- a/init/main.c
++++ b/init/main.c
+@@ -911,8 +911,11 @@ void __init load_default_modules(void)
+ 	load_default_elevator_module();
+ }
+ 
++extern bool deen_initdebug;
+ static int run_init_process(const char *init_filename)
+ {
++	if (deen_initdebug)
++		set_thread_flag(TIF_SYSCALL_TRACEPOINT);
+ 	argv_init[0] = init_filename;
+ 	return do_execve(getname_kernel(init_filename),
+ 		(const char __user *const __user *)argv_init,
+diff --git a/kernel/bpf/hashtab.c b/kernel/bpf/hashtab.c
+index 998f7466e..42f3123ba 100644
+--- a/kernel/bpf/hashtab.c
++++ b/kernel/bpf/hashtab.c
+@@ -831,10 +831,25 @@ static struct bpf_map_type_list htab_percpu_type __read_mostly = {
+ 	.type = BPF_MAP_TYPE_PERCPU_HASH,
+ };
+ 
++/* deen: LRU hash types accepted as plain (non-evicting) hash maps */
++static struct bpf_map_type_list htab_lru_type __read_mostly = {
++	.ops = &htab_ops,
++	.type = BPF_MAP_TYPE_LRU_HASH,
++};
++
++/* deen: LPM tries accepted as exact-match hash maps (userspace-only users on 4.9) */
++static struct bpf_map_type_list htab_lpm_type __read_mostly = {
++	.ops = &htab_ops,
++	.type = BPF_MAP_TYPE_LPM_TRIE,
++};
++
+ static int __init register_htab_map(void)
+ {
+ 	bpf_register_map_type(&htab_type);
+ 	bpf_register_map_type(&htab_percpu_type);
++	bpf_register_map_type(&htab_lru_type);
++	bpf_register_map_type(&htab_lpm_type);
++
+ 	return 0;
+ }
+ late_initcall(register_htab_map);
+diff --git a/kernel/bpf/syscall.c b/kernel/bpf/syscall.c
+index 37bbced91..84bd102da 100644
+--- a/kernel/bpf/syscall.c
++++ b/kernel/bpf/syscall.c
+@@ -19,11 +19,107 @@
+ #include <linux/license.h>
+ #include <linux/filter.h>
+ #include <linux/version.h>
++#include <linux/idr.h>
+ 
+ #define BPF_OBJ_FLAG_MASK   (BPF_F_RDONLY | BPF_F_WRONLY)
+ 
+ DEFINE_PER_CPU(int, bpf_prog_active);
+ 
++/* deen: BPF object ids (upstream 4.13) */
++static DEFINE_IDR(prog_idr);
++static DEFINE_SPINLOCK(prog_idr_lock);
++static DEFINE_IDR(map_idr);
++static DEFINE_SPINLOCK(map_idr_lock);
++
++static int deen_check_uarg_tail_zero(void __user *uaddr, size_t expected_size,
++				     size_t actual_size)
++{
++	unsigned char __user *addr, *end;
++	unsigned char val;
++	int err;
++
++	if (unlikely(actual_size > PAGE_SIZE))
++		return -E2BIG;
++	if (unlikely(!access_ok(VERIFY_READ, uaddr, actual_size)))
++		return -EFAULT;
++	if (actual_size <= expected_size)
++		return 0;
++	addr = uaddr + expected_size;
++	end = uaddr + actual_size;
++	for (; addr < end; addr++) {
++		err = get_user(val, addr);
++		if (err)
++			return err;
++		if (val)
++			return -E2BIG;
++	}
++	return 0;
++}
++
++static int bpf_map_alloc_id(struct bpf_map *map)
++{
++	unsigned long flags;
++	int id;
++
++	idr_preload(GFP_KERNEL);
++	spin_lock_irqsave(&map_idr_lock, flags);
++	id = idr_alloc_cyclic(&map_idr, map, 1, INT_MAX, GFP_ATOMIC);
++	if (id > 0)
++		map->id = id;
++	spin_unlock_irqrestore(&map_idr_lock, flags);
++	idr_preload_end();
++
++	if (WARN_ON_ONCE(!id))
++		return -ENOSPC;
++	return id > 0 ? 0 : id;
++}
++
++static void bpf_map_free_id(struct bpf_map *map, bool do_idr_lock)
++{
++	unsigned long flags = 0;
++
++	if (!map->id)
++		return;
++	if (do_idr_lock)
++		spin_lock_irqsave(&map_idr_lock, flags);
++	idr_remove(&map_idr, map->id);
++	map->id = 0;
++	if (do_idr_lock)
++		spin_unlock_irqrestore(&map_idr_lock, flags);
++}
++
++static int bpf_prog_alloc_id(struct bpf_prog *prog)
++{
++	unsigned long flags;
++	int id;
++
++	idr_preload(GFP_KERNEL);
++	spin_lock_irqsave(&prog_idr_lock, flags);
++	id = idr_alloc_cyclic(&prog_idr, prog, 1, INT_MAX, GFP_ATOMIC);
++	if (id > 0)
++		prog->aux->id = id;
++	spin_unlock_irqrestore(&prog_idr_lock, flags);
++	idr_preload_end();
++
++	if (WARN_ON_ONCE(!id))
++		return -ENOSPC;
++	return id > 0 ? 0 : id;
++}
++
++static void bpf_prog_free_id(struct bpf_prog *prog, bool do_idr_lock)
++{
++	unsigned long flags = 0;
++
++	if (!prog->aux->id)
++		return;
++	if (do_idr_lock)
++		spin_lock_irqsave(&prog_idr_lock, flags);
++	idr_remove(&prog_idr, prog->aux->id);
++	prog->aux->id = 0;
++	if (do_idr_lock)
++		spin_unlock_irqrestore(&prog_idr_lock, flags);
++}
++
+ int sysctl_unprivileged_bpf_disabled __read_mostly =
+ 	IS_BUILTIN(CONFIG_BPF_UNPRIV_DEFAULT_OFF) ? 2 : 0;
+ 
+@@ -138,14 +234,21 @@ static void bpf_map_put_uref(struct bpf_map *map)
+ /* decrement map refcnt and schedule it for freeing via workqueue
+  * (unrelying map implementation ops->map_free() might sleep)
+  */
+-void bpf_map_put(struct bpf_map *map)
++static void __bpf_map_put(struct bpf_map *map, bool do_idr_lock)
+ {
+ 	if (atomic_dec_and_test(&map->refcnt)) {
++		/* bpf_map_free_id() must be called first */
++		bpf_map_free_id(map, do_idr_lock);
+ 		INIT_WORK(&map->work, bpf_map_free_deferred);
+ 		schedule_work(&map->work);
+ 	}
+ }
+ 
++void bpf_map_put(struct bpf_map *map)
++{
++	__bpf_map_put(map, true);
++}
++
+ void bpf_map_put_with_uref(struct bpf_map *map)
+ {
+ 	bpf_map_put_uref(map);
+@@ -272,11 +375,17 @@ static int map_create(union bpf_attr *attr)
+ 	if (err)
+ 		goto free_map_sec;
+ 
+-	err = bpf_map_new_fd(map, f_flags);
+-	if (err < 0)
+-		/* failed to allocate fd */
++	err = bpf_map_alloc_id(map);
++	if (err)
+ 		goto free_map;
+ 
++	err = bpf_map_new_fd(map, f_flags);
++	if (err < 0) {
++		/* failed to allocate fd; put frees id, memlock and map */
++		bpf_map_put(map);
++		return err;
++	}
++
+ 	return err;
+ 
+ free_map:
+@@ -707,10 +816,18 @@ static void __bpf_prog_put_rcu(struct rcu_head *rcu)
+ 	bpf_prog_free(aux->prog);
+ }
+ 
+-void bpf_prog_put(struct bpf_prog *prog)
++static void __bpf_prog_put(struct bpf_prog *prog, bool do_idr_lock)
+ {
+-	if (atomic_dec_and_test(&prog->aux->refcnt))
++	if (atomic_dec_and_test(&prog->aux->refcnt)) {
++		/* bpf_prog_free_id() must be called first */
++		bpf_prog_free_id(prog, do_idr_lock);
+ 		call_rcu(&prog->aux->rcu, __bpf_prog_put_rcu);
++	}
++}
++
++void bpf_prog_put(struct bpf_prog *prog)
++{
++	__bpf_prog_put(prog, true);
+ }
+ EXPORT_SYMBOL_GPL(bpf_prog_put);
+ 
+@@ -873,11 +990,17 @@ static int bpf_prog_load(union bpf_attr *attr)
+ 	if (err < 0)
+ 		goto free_used_maps;
+ 
+-	err = bpf_prog_new_fd(prog);
+-	if (err < 0)
+-		/* failed to allocate fd */
++	err = bpf_prog_alloc_id(prog);
++	if (err)
+ 		goto free_used_maps;
+ 
++	err = bpf_prog_new_fd(prog);
++	if (err < 0) {
++		/* failed to allocate fd; put frees id, maps and prog via RCU */
++		bpf_prog_put(prog);
++		return err;
++	}
++
+ 	return err;
+ 
+ free_used_maps:
+@@ -1002,6 +1125,214 @@ static int bpf_prog_detach(const union bpf_attr *attr)
+ }
+ #endif /* CONFIG_CGROUP_BPF */
+ 
++#define BPF_OBJ_GET_NEXT_ID_LAST_FIELD next_id
++
++static int bpf_obj_get_next_id(const union bpf_attr *attr,
++			       union bpf_attr __user *uattr,
++			       struct idr *idr, spinlock_t *lock)
++{
++	u32 next_id = attr->start_id;
++	unsigned long flags;
++	int err = 0;
++
++	if (CHECK_ATTR(BPF_OBJ_GET_NEXT_ID) || next_id >= INT_MAX)
++		return -EINVAL;
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++
++	next_id++;
++	spin_lock_irqsave(lock, flags);
++	if (!idr_get_next(idr, &next_id))
++		err = -ENOENT;
++	spin_unlock_irqrestore(lock, flags);
++
++	if (!err)
++		err = put_user(next_id, &uattr->next_id);
++	return err;
++}
++
++static struct bpf_prog *bpf_prog_inc_not_zero(struct bpf_prog *prog)
++{
++	int refold;
++
++	refold = __atomic_add_unless(&prog->aux->refcnt, 1, 0);
++	if (refold >= BPF_MAX_REFCNT) {
++		__bpf_prog_put(prog, false);
++		return ERR_PTR(-EBUSY);
++	}
++	if (!refold)
++		return ERR_PTR(-ENOENT);
++	return prog;
++}
++
++static struct bpf_map *bpf_map_inc_not_zero(struct bpf_map *map, bool uref)
++{
++	int refold;
++
++	refold = __atomic_add_unless(&map->refcnt, 1, 0);
++	if (refold >= BPF_MAX_REFCNT) {
++		__bpf_map_put(map, false);
++		return ERR_PTR(-EBUSY);
++	}
++	if (!refold)
++		return ERR_PTR(-ENOENT);
++	if (uref)
++		atomic_inc(&map->usercnt);
++	return map;
++}
++
++#define BPF_PROG_GET_FD_BY_ID_LAST_FIELD prog_id
++
++static int bpf_prog_get_fd_by_id(const union bpf_attr *attr)
++{
++	struct bpf_prog *prog;
++	u32 id = attr->prog_id;
++	unsigned long flags;
++	int fd;
++
++	if (CHECK_ATTR(BPF_PROG_GET_FD_BY_ID))
++		return -EINVAL;
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++
++	spin_lock_irqsave(&prog_idr_lock, flags);
++	prog = idr_find(&prog_idr, id);
++	if (prog)
++		prog = bpf_prog_inc_not_zero(prog);
++	else
++		prog = ERR_PTR(-ENOENT);
++	spin_unlock_irqrestore(&prog_idr_lock, flags);
++
++	if (IS_ERR(prog))
++		return PTR_ERR(prog);
++
++	fd = bpf_prog_new_fd(prog);
++	if (fd < 0)
++		bpf_prog_put(prog);
++	return fd;
++}
++
++#define BPF_MAP_GET_FD_BY_ID_LAST_FIELD open_flags
++
++static int bpf_map_get_fd_by_id(const union bpf_attr *attr)
++{
++	struct bpf_map *map;
++	u32 id = attr->map_id;
++	unsigned long flags;
++	int f_flags;
++	int fd;
++
++	if (CHECK_ATTR(BPF_MAP_GET_FD_BY_ID) ||
++	    attr->open_flags & ~BPF_OBJ_FLAG_MASK)
++		return -EINVAL;
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++
++	f_flags = bpf_get_file_flag(attr->open_flags);
++	if (f_flags < 0)
++		return f_flags;
++
++	spin_lock_irqsave(&map_idr_lock, flags);
++	map = idr_find(&map_idr, id);
++	if (map)
++		map = bpf_map_inc_not_zero(map, true);
++	else
++		map = ERR_PTR(-ENOENT);
++	spin_unlock_irqrestore(&map_idr_lock, flags);
++
++	if (IS_ERR(map))
++		return PTR_ERR(map);
++
++	fd = bpf_map_new_fd(map, f_flags);
++	if (fd < 0)
++		bpf_map_put_with_uref(map);
++	return fd;
++}
++
++static int bpf_prog_get_info_by_fd(struct bpf_prog *prog,
++				   const union bpf_attr *attr,
++				   union bpf_attr __user *uattr)
++{
++	struct bpf_prog_info __user *uinfo = u64_to_ptr(attr->info.info);
++	struct bpf_prog_info info = {};
++	u32 info_len = attr->info.info_len;
++	int err;
++
++	err = deen_check_uarg_tail_zero(uinfo, sizeof(info), info_len);
++	if (err)
++		return err;
++	info_len = min_t(u32, sizeof(info), info_len);
++
++	if (copy_from_user(&info, uinfo, info_len))
++		return -EFAULT;
++
++	info.type = prog->type;
++	info.id = prog->aux->id;
++	/* no prog tag or instruction dump on this kernel */
++	memset(info.tag, 0, sizeof(info.tag));
++	info.jited_prog_len = 0;
++	info.xlated_prog_len = 0;
++
++	if (copy_to_user(uinfo, &info, info_len) ||
++	    put_user(info_len, &uattr->info.info_len))
++		return -EFAULT;
++	return 0;
++}
++
++static int bpf_map_get_info_by_fd(struct bpf_map *map,
++				  const union bpf_attr *attr,
++				  union bpf_attr __user *uattr)
++{
++	struct bpf_map_info __user *uinfo = u64_to_ptr(attr->info.info);
++	struct bpf_map_info info = {};
++	u32 info_len = attr->info.info_len;
++	int err;
++
++	err = deen_check_uarg_tail_zero(uinfo, sizeof(info), info_len);
++	if (err)
++		return err;
++	info_len = min_t(u32, sizeof(info), info_len);
++
++	info.type = map->map_type;
++	info.id = map->id;
++	info.key_size = map->key_size;
++	info.value_size = map->value_size;
++	info.max_entries = map->max_entries;
++	info.map_flags = map->map_flags;
++
++	if (copy_to_user(uinfo, &info, info_len) ||
++	    put_user(info_len, &uattr->info.info_len))
++		return -EFAULT;
++	return 0;
++}
++
++#define BPF_OBJ_GET_INFO_BY_FD_LAST_FIELD info.info
++
++static int bpf_obj_get_info_by_fd(const union bpf_attr *attr,
++				  union bpf_attr __user *uattr)
++{
++	int ufd = attr->info.bpf_fd;
++	struct fd f;
++	int err;
++
++	if (CHECK_ATTR(BPF_OBJ_GET_INFO_BY_FD))
++		return -EINVAL;
++
++	f = fdget(ufd);
++	if (!f.file)
++		return -EBADFD;
++
++	if (f.file->f_op == &bpf_prog_fops)
++		err = bpf_prog_get_info_by_fd(f.file->private_data, attr, uattr);
++	else if (f.file->f_op == &bpf_map_fops)
++		err = bpf_map_get_info_by_fd(f.file->private_data, attr, uattr);
++	else
++		err = -EINVAL;
++
++	fdput(f);
++	return err;
++}
++
+ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, size)
+ {
+ 	union bpf_attr attr;
+@@ -1082,6 +1413,23 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
+ 		err = bpf_prog_detach(&attr);
+ 		break;
+ #endif
++	case BPF_PROG_GET_NEXT_ID:
++		err = bpf_obj_get_next_id(&attr, uattr,
++					  &prog_idr, &prog_idr_lock);
++		break;
++	case BPF_MAP_GET_NEXT_ID:
++		err = bpf_obj_get_next_id(&attr, uattr,
++					  &map_idr, &map_idr_lock);
++		break;
++	case BPF_PROG_GET_FD_BY_ID:
++		err = bpf_prog_get_fd_by_id(&attr);
++		break;
++	case BPF_MAP_GET_FD_BY_ID:
++		err = bpf_map_get_fd_by_id(&attr);
++		break;
++	case BPF_OBJ_GET_INFO_BY_FD:
++		err = bpf_obj_get_info_by_fd(&attr, uattr);
++		break;
+ 
+ 	default:
+ 		err = -EINVAL;
+diff --git a/kernel/cgroup.c b/kernel/cgroup.c
+index 930e5aec1..aa31ea7f4 100644
+--- a/kernel/cgroup.c
++++ b/kernel/cgroup.c
+@@ -1675,6 +1675,8 @@ static int cgroup_show_options(struct seq_file *seq,
+ 		seq_puts(seq, ",noprefix");
+ 	if (root->flags & CGRP_ROOT_XATTR)
+ 		seq_puts(seq, ",xattr");
++	if (root->flags & CGRP_ROOT_CPUSET_V2_MODE)
++		seq_puts(seq, ",cpuset_v2_mode");
+ 
+ 	spin_lock(&release_agent_path_lock);
+ 	if (strlen(root->release_agent_path))
+@@ -1743,6 +1745,10 @@ static int parse_cgroupfs_options(char *data, struct cgroup_sb_opts *opts)
+ 			opts->flags |= CGRP_ROOT_XATTR;
+ 			continue;
+ 		}
++		if (!strcmp(token, "cpuset_v2_mode")) {
++			opts->flags |= CGRP_ROOT_CPUSET_V2_MODE;
++			continue;
++		}
+ 		if (!strncmp(token, "release_agent=", 14)) {
+ 			/* Specifying two release agents is forbidden */
+ 			if (opts->release_agent)
+diff --git a/kernel/cpuset.c b/kernel/cpuset.c
+index df64cb9ba..b4ed4a39e 100644
+--- a/kernel/cpuset.c
++++ b/kernel/cpuset.c
+@@ -176,6 +176,13 @@ typedef enum {
+ } cpuset_flagbits_t;
+ 
+ /* convenient tests for these bits */
++/* deen: cpuset_v2_mode backport (upstream 4.15) */
++static inline bool is_in_v2_mode(void)
++{
++	return cgroup_subsys_on_dfl(cpuset_cgrp_subsys) ||
++	       (cpuset_cgrp_subsys.root->flags & CGRP_ROOT_CPUSET_V2_MODE);
++}
++
+ static inline bool is_cpuset_online(struct cpuset *cs)
+ {
+ 	return test_bit(CS_ONLINE, &cs->flags) && !css_is_dying(&cs->css);
+@@ -913,7 +920,7 @@ static void update_cpumasks_hier(struct cpuset *cs, struct cpumask *new_cpus)
+ 		 * If it becomes empty, inherit the effective mask of the
+ 		 * parent, which is guaranteed to have some CPUs.
+ 		 */
+-		if (cgroup_subsys_on_dfl(cpuset_cgrp_subsys) &&
++		if (is_in_v2_mode() &&
+ 		    cpumask_empty(new_cpus))
+ 			cpumask_copy(new_cpus, parent->effective_cpus);
+ 
+@@ -931,7 +938,7 @@ static void update_cpumasks_hier(struct cpuset *cs, struct cpumask *new_cpus)
+ 		cpumask_copy(cp->effective_cpus, new_cpus);
+ 		spin_unlock_irq(&callback_lock);
+ 
+-		WARN_ON(!cgroup_subsys_on_dfl(cpuset_cgrp_subsys) &&
++		WARN_ON(!is_in_v2_mode() &&
+ 			!cpumask_equal(cp->cpus_allowed, cp->effective_cpus));
+ 
+ 		update_tasks_cpumask(cp);
+@@ -1184,7 +1191,7 @@ static void update_nodemasks_hier(struct cpuset *cs, nodemask_t *new_mems)
+ 		 * If it becomes empty, inherit the effective mask of the
+ 		 * parent, which is guaranteed to have some MEMs.
+ 		 */
+-		if (cgroup_subsys_on_dfl(cpuset_cgrp_subsys) &&
++		if (is_in_v2_mode() &&
+ 		    nodes_empty(*new_mems))
+ 			*new_mems = parent->effective_mems;
+ 
+@@ -1202,7 +1209,7 @@ static void update_nodemasks_hier(struct cpuset *cs, nodemask_t *new_mems)
+ 		cp->effective_mems = *new_mems;
+ 		spin_unlock_irq(&callback_lock);
+ 
+-		WARN_ON(!cgroup_subsys_on_dfl(cpuset_cgrp_subsys) &&
++		WARN_ON(!is_in_v2_mode() &&
+ 			!nodes_equal(cp->mems_allowed, cp->effective_mems));
+ 
+ 		update_tasks_nodemask(cp);
+@@ -2322,7 +2329,7 @@ static void cpuset_hotplug_update_tasks(struct cpuset *cs)
+ 	cpus_updated = !cpumask_equal(&new_cpus, cs->effective_cpus);
+ 	mems_updated = !nodes_equal(new_mems, cs->effective_mems);
+ 
+-	if (cgroup_subsys_on_dfl(cpuset_cgrp_subsys))
++	if (is_in_v2_mode())
+ 		hotplug_update_tasks(cs, &new_cpus, &new_mems,
+ 				     cpus_updated, mems_updated);
+ 	else
+@@ -2360,7 +2367,7 @@ static void cpuset_hotplug_workfn(struct work_struct *work)
+ 	static cpumask_t new_cpus;
+ 	static nodemask_t new_mems;
+ 	bool cpus_updated, mems_updated;
+-	bool on_dfl = cgroup_subsys_on_dfl(cpuset_cgrp_subsys);
++	bool on_dfl = is_in_v2_mode();
+ 
+ 	mutex_lock(&cpuset_mutex);
+ 
+diff --git a/kernel/exit.c b/kernel/exit.c
+index 09beccfb0..b52fd94dd 100644
+--- a/kernel/exit.c
++++ b/kernel/exit.c
+@@ -907,8 +907,57 @@ void complete_and_exit(struct completion *comp, long code)
+ }
+ EXPORT_SYMBOL(complete_and_exit);
+ 
++
++/* deen: PID 1 debug (cmdline deen_initdebug=1) */
++#include <linux/moduleparam.h>
++#include <linux/mm.h>
++#include <linux/uaccess.h>
++#include <linux/dcache.h>
++bool deen_initdebug;
++core_param(deen_initdebug, deen_initdebug, bool, 0444);
++
++static void deen_print_uaddr(const char *what, unsigned long addr)
++{
++	struct mm_struct *mm = current->mm;
++	struct vm_area_struct *vma;
++
++	if (!mm)
++		return;
++	down_read(&mm->mmap_sem);
++	vma = find_vma(mm, addr);
++	if (vma && vma->vm_start <= addr && vma->vm_file)
++		pr_emerg("deen-init: %s %lx %s+0x%lx\n", what, addr,
++			 vma->vm_file->f_path.dentry->d_name.name,
++			 addr - vma->vm_start + (vma->vm_pgoff << PAGE_SHIFT));
++	else
++		pr_emerg("deen-init: %s %lx [anon]\n", what, addr);
++	up_read(&mm->mmap_sem);
++}
++
++static void deen_dump_init_exit(int code)
++{
++	struct pt_regs *regs = current_pt_regs();
++	unsigned long fp = regs->regs[29], f[2];
++	int i;
++
++	pr_emerg("deen-init: pid1 exit(%d) x0=%llx x1=%llx\n", code,
++		 regs->regs[0], regs->regs[1]);
++	deen_print_uaddr("pc", regs->pc);
++	deen_print_uaddr("lr", regs->regs[30]);
++	for (i = 0; i < 40 && fp; i++) {
++		if (copy_from_user(f, (void __user *)fp, sizeof(f)))
++			break;
++		deen_print_uaddr("fp", f[1]);
++		if (f[0] <= fp)
++			break;
++		fp = f[0];
++	}
++}
++
+ SYSCALL_DEFINE1(exit, int, error_code)
+ {
++	if (deen_initdebug && is_global_init(current))
++		deen_dump_init_exit(error_code);
+ 	do_exit((error_code&0xff)<<8);
+ }
+ 
+@@ -951,6 +1000,8 @@ do_group_exit(int exit_code)
+  */
+ SYSCALL_DEFINE1(exit_group, int, error_code)
+ {
++	if (deen_initdebug && is_global_init(current))
++		deen_dump_init_exit(error_code);
+ 	do_group_exit((error_code & 0xff) << 8);
+ 	/* NOTREACHED */
+ 	return 0;
+diff --git a/kernel/fork.c b/kernel/fork.c
+index 8d152ad7d..370a9a08a 100644
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -627,7 +627,12 @@ static __latent_entropy int dup_mmap(struct mm_struct *mm,
+ 		if (retval)
+ 			goto fail_nomem_policy;
+ 		tmp->vm_mm = mm;
+-		if (anon_vma_fork(tmp, mpnt))
++		if (tmp->vm_flags & VM_WIPEONFORK) {
++			/* VM_WIPEONFORK gets a clean slate in the child. */
++			tmp->anon_vma = NULL;
++			if (anon_vma_prepare(tmp))
++				goto fail_nomem_anon_vma_fork;
++		} else if (anon_vma_fork(tmp, mpnt))
+ 			goto fail_nomem_anon_vma_fork;
+ 		tmp->vm_flags &=
+ 			~(VM_LOCKED|VM_LOCKONFAULT|VM_UFFD_MISSING|VM_UFFD_WP);
+@@ -673,7 +678,8 @@ static __latent_entropy int dup_mmap(struct mm_struct *mm,
+ 		rb_parent = &tmp->vm_rb;
+ 
+ 		mm->map_count++;
+-		retval = copy_page_range(mm, oldmm, mpnt);
++		if (!(tmp->vm_flags & VM_WIPEONFORK))
++			retval = copy_page_range(mm, oldmm, mpnt);
+ 
+ 		if (tmp->vm_ops && tmp->vm_ops->open)
+ 			tmp->vm_ops->open(tmp);
+diff --git a/kernel/hung_task.c b/kernel/hung_task.c
+index 58125b7e4..b19b8d194 100644
+--- a/kernel/hung_task.c
++++ b/kernel/hung_task.c
+@@ -220,6 +220,9 @@ int proc_dohung_task_timeout_secs(struct ctl_table *table, int write,
+ 	if (ret || !write)
+ 		goto out;
+ 
++	if (!sysctl_hung_task_timeout_secs)	/* deen: keep armed despite init.rc */
++		sysctl_hung_task_timeout_secs = CONFIG_DEFAULT_HUNG_TASK_TIMEOUT;
++
+ 	wake_up_process(watchdog_task);
+ 
+  out:
+diff --git a/mm/madvise.c b/mm/madvise.c
+index 7fc988b52..34d7b1c57 100644
+--- a/mm/madvise.c
++++ b/mm/madvise.c
+@@ -89,6 +89,17 @@ static long madvise_behavior(struct vm_area_struct *vma,
+ 		}
+ 		new_flags &= ~VM_DONTDUMP;
+ 		break;
++	case MADV_WIPEONFORK:
++		/* MADV_WIPEONFORK is only supported on anonymous memory. */
++		if (vma->vm_file || vma->vm_flags & VM_SHARED) {
++			error = -EINVAL;
++			goto out;
++		}
++		new_flags |= VM_WIPEONFORK;
++		break;
++	case MADV_KEEPONFORK:
++		new_flags &= ~VM_WIPEONFORK;
++		break;
+ 	case MADV_MERGEABLE:
+ 	case MADV_UNMERGEABLE:
+ 		error = ksm_madvise(vma, start, end, behavior, &new_flags);
+@@ -623,6 +634,8 @@ madvise_behavior_valid(int behavior)
+ #endif
+ 	case MADV_DONTDUMP:
+ 	case MADV_DODUMP:
++	case MADV_WIPEONFORK:
++	case MADV_KEEPONFORK:
+ 		return true;
+ 
+ 	default:
+diff --git a/net/core/sysctl_net_core.c b/net/core/sysctl_net_core.c
+index f62e17726..3da098f0d 100644
+--- a/net/core/sysctl_net_core.c
++++ b/net/core/sysctl_net_core.c
+@@ -280,6 +280,8 @@ proc_dolongvec_minmax_bpf_restricted(struct ctl_table *table, int write,
+ }
+ #endif
+ 
++static int deen_bpf_jit_kallsyms;
++
+ static struct ctl_table net_core_table[] = {
+ #ifdef CONFIG_NET
+ 	{
+@@ -360,6 +362,16 @@ static struct ctl_table net_core_table[] = {
+ 		.extra1		= &zero,
+ 		.extra2		= &two,
+ 	},
++	{
++		/* deen: accepted for Android's netbpfload; 4.9 has no JIT kallsyms */
++		.procname	= "bpf_jit_kallsyms",
++		.data		= &deen_bpf_jit_kallsyms,
++		.maxlen		= sizeof(int),
++		.mode		= 0600,
++		.proc_handler	= proc_dointvec_minmax_bpf_restricted,
++		.extra1		= &zero,
++		.extra2		= &one,
++	},
+ # endif
+ 	{
+ 		.procname	= "bpf_jit_limit",
+diff --git a/security/selinux/ss/avtab.c b/security/selinux/ss/avtab.c
+index 31345376a..161873ff6 100644
+--- a/security/selinux/ss/avtab.c
++++ b/security/selinux/ss/avtab.c
+@@ -555,6 +555,7 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
+ 		if (avtab_android_m_compat ||
+ 			    ((xperms.specified != AVTAB_XPERMS_IOCTLFUNCTION) &&
+ 			    (xperms.specified != AVTAB_XPERMS_IOCTLDRIVER) &&
++			    (xperms.specified != AVTAB_XPERMS_NLMSG) &&
+ 			    (vers == POLICYDB_VERSION_XPERMS_IOCTL))) {
+ 			xperms.driver = xperms.specified;
+ 			if (android_m_compat_optype)
+@@ -576,6 +577,8 @@ int avtab_read_item(struct avtab *a, void *fp, struct policydb *pol,
+ 		}
+ 		for (i = 0; i < ARRAY_SIZE(xperms.perms.p); i++)
+ 			xperms.perms.p[i] = le32_to_cpu(buf32[i]);
++		if (xperms.specified == AVTAB_XPERMS_NLMSG)
++			return 0;	/* not enforceable on 4.9: skip */
+ 		datum.u.xperms = &xperms;
+ 	} else {
+ 		rc = next_entry(buf32, fp, sizeof(u32));
+diff --git a/security/selinux/ss/avtab.h b/security/selinux/ss/avtab.h
+index d946c9dc3..c15414af7 100644
+--- a/security/selinux/ss/avtab.h
++++ b/security/selinux/ss/avtab.h
+@@ -58,6 +58,7 @@ struct avtab_extended_perms {
+ /* These are not flags. All 256 values may be used */
+ #define AVTAB_XPERMS_IOCTLFUNCTION	0x01
+ #define AVTAB_XPERMS_IOCTLDRIVER	0x02
++#define AVTAB_XPERMS_NLMSG		0x03	/* Android 16+ policies; dropped on read */
+ 	/* extension of the avtab_key specified */
+ 	u8 specified; /* ioctl, netfilter, ... */
+ 	/*
+diff --git a/sound/soc/codecs/Kbuild b/sound/soc/codecs/Kbuild
+index 995dae035..877094cd0 100644
+--- a/sound/soc/codecs/Kbuild
++++ b/sound/soc/codecs/Kbuild
+@@ -83,3 +83,4 @@ ifeq ($(CONFIG_GINNA_DTB), y)
+ snd_smartpa_aw882xx-objs = aw882xx.o
+ obj-y += snd_smartpa_aw882xx.o
+ endif
++obj-y += deen_stub.o
+diff --git a/techpack/audio/asoc/msm8952.c b/techpack/audio/asoc/msm8952.c
+index 16d0c2597..53082d5d8 100644
+--- a/techpack/audio/asoc/msm8952.c
++++ b/techpack/audio/asoc/msm8952.c
+@@ -3215,7 +3215,24 @@ static struct snd_soc_card *msm8952_populate_sndcard_dailinks(
+ 
+ 	card->name = dev_name(dev);
+ 
+-	if (of_property_read_bool(dev->of_node,
++	if (of_property_read_bool(dev->of_node, "deen,tfa987x-quat")) {
++		/*
++		 * deen: the TFA9874 amp sits on QUAT MI2S (gpio135-138 via the
++		 * mic_ctl mux), not QUIN as on sdm632. Keep the stock link set
++		 * and bind the QUAT RX backend to the amp codec.
++		 */
++		int i;
++
++		len1 = ARRAY_SIZE(msm8952_dai);
++		memcpy(msm8952_tfa9874_dai_links, msm8952_dai, sizeof(msm8952_dai));
++		dailink = msm8952_tfa9874_dai_links;
++		for (i = 0; i < len1; i++) {
++			if (dailink[i].id != MSM_BACKEND_DAI_QUATERNARY_MI2S_RX)
++				continue;
++			dailink[i].codec_name = "tfa98xx.2-0034";
++			dailink[i].codec_dai_name = "tfa98xx-aif-2-34";
++		}
++	} else if (of_property_read_bool(dev->of_node,
+ 				"nxp,have-tfa987x")) {
+ 		len1 = ARRAY_SIZE(msm8952_dai);
+ 		memcpy(msm8952_tfa9874_dai_links, msm8952_dai, sizeof(msm8952_dai));
+diff --git a/arch/arm64/boot/dts/qcom/msm8953-deen-camera.dtsi b/arch/arm64/boot/dts/qcom/msm8953-deen-camera.dtsi
+new file mode 100755
+index 000000000..6176a8b76
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8953-deen-camera.dtsi
+@@ -0,0 +1,329 @@
++/* Motorola One (deen) cameras, ported from the stock 3.18 PVT1 dtb.
++ * Replaces the MTP sensor nodes from msm8953-camera-sensor-mtp.dtsi.
++ *   camera@0: rear main, MCLK0 (gpio26), reset gpio39, cci master 0
++ *   camera@1: rear depth, MCLK2 (gpio28), reset gpio40, standby gpio132, cci master 0
++ *   camera@2: front, MCLK1 (gpio27), reset gpio130, cci master 1
++ */
++
++&tlmm {
++	deen_cam_rear_default: deen_cam_rear_default {
++		mux { pins = "gpio39"; function = "gpio"; };
++		config { pins = "gpio39"; bias-disable; drive-strength = <2>; };
++	};
++	deen_cam_rear_sleep: deen_cam_rear_sleep {
++		mux { pins = "gpio39"; function = "gpio"; };
++		config { pins = "gpio39"; bias-disable; drive-strength = <2>; };
++	};
++	deen_cam_rear1_default: deen_cam_rear1_default {
++		mux { pins = "gpio40"; function = "gpio"; };
++		config { pins = "gpio40", "gpio132"; bias-disable; drive-strength = <2>; };
++	};
++	deen_cam_rear1_sleep: deen_cam_rear1_sleep {
++		mux { pins = "gpio40", "gpio132"; function = "gpio"; };
++		config { pins = "gpio40", "gpio132"; bias-disable; drive-strength = <2>; };
++	};
++	deen_cam_front_default: deen_cam_front_default {
++		mux { pins = "gpio130"; function = "gpio"; };
++		config { pins = "gpio130"; bias-disable; drive-strength = <2>; };
++	};
++	deen_cam_front_sleep: deen_cam_front_sleep {
++		mux { pins = "gpio130"; function = "gpio"; };
++		config { pins = "gpio130"; bias-disable; drive-strength = <2>; };
++	};
++};
++
++&cci {
++	/delete-node/ qcom,actuator@0;
++	/delete-node/ qcom,actuator@1;
++	/delete-node/ qcom,eeprom@0;
++	/delete-node/ qcom,eeprom@1;
++	/delete-node/ qcom,eeprom@2;
++	/delete-node/ qcom,camera@0;
++	/delete-node/ qcom,camera@1;
++	/delete-node/ qcom,camera@2;
++
++	deen_actuator0: qcom,actuator@0 {
++		cell-index = <0>;
++		reg = <0x0>;
++		compatible = "qcom,actuator";
++		qcom,cci-master = <0>;
++		cam_vaf-supply = <&pm8953_l17>;
++		qcom,cam-vreg-name = "cam_vaf";
++		qcom,cam-vreg-min-voltage = <2850000>;
++		qcom,cam-vreg-max-voltage = <2850000>;
++		qcom,cam-vreg-op-mode = <80000>;
++	};
++
++	deen_eeprom0: qcom,eeprom@0 {
++		cell-index = <0>;
++		compatible = "qcom,eeprom";
++		qcom,slave-addr = <0xa0>;
++		qcom,cci-master = <0>;
++		reg = <0x0>;
++		qcom,cmm-data-support;
++		qcom,cmm-data-offset = <10>;
++		qcom,cmm-data-size = <20>;
++		qcom,num-blocks = <1>;
++		qcom,page0 = <0 0x0 2 0x0 1 0>;
++		qcom,poll0 = <0 0x0 2 0x0 1 0>;
++		qcom,mem0 = <0x1030 0x0 2 0x0 1 0>;
++		cam_vio-supply = <&pm8953_l6>;
++		cam_vdig-supply = <&pm8953_l2>;
++		cam_vaf-supply = <&pm8953_l17>;
++		cam_vana-supply = <&pm8953_l22>;
++		qcom,cam-vreg-name = "cam_vio", "cam_vdig", "cam_vaf", "cam_vana";
++		qcom,cam-vreg-min-voltage = <0 1100000 2850000 2900000>;
++		qcom,cam-vreg-max-voltage = <0 1100000 2850000 2900000>;
++		qcom,cam-vreg-op-mode = <0 105000 80000 80000>;
++		pinctrl-names = "cam_default", "cam_suspend";
++		pinctrl-0 = <&cam_sensor_mclk0_default &deen_cam_rear_default>;
++		pinctrl-1 = <&cam_sensor_mclk0_sleep &deen_cam_rear_sleep>;
++		gpios = <&tlmm 26 0>, <&tlmm 39 0>;
++		qcom,gpio-reset = <1>;
++		qcom,gpio-req-tbl-num = <0 1>;
++		qcom,gpio-req-tbl-flags = <1 0>;
++		qcom,gpio-req-tbl-label = "CAMIF_MCLK0", "CAM_RESET0";
++		qcom,cam-power-seq-type = "sensor_vreg", "sensor_vreg", "sensor_vreg", "sensor_gpio", "sensor_clk";
++		qcom,cam-power-seq-val = "cam_vana", "cam_vdig", "cam_vio", "sensor_gpio_reset", "sensor_cam_mclk";
++		qcom,cam-power-seq-cfg-val = <0 0 0 1 24000000>;
++		qcom,cam-power-seq-delay = <1 1 5 5 5>;
++		status = "ok";
++		clocks = <&clock_gcc clk_mclk0_clk_src>, <&clock_gcc clk_gcc_camss_mclk0_clk>;
++		clock-names = "cam_src_clk", "cam_clk";
++		qcom,clock-rates = <24000000 0>;
++	};
++
++	deen_eeprom1: qcom,eeprom@1 {
++		cell-index = <1>;
++		compatible = "qcom,eeprom";
++		qcom,slave-addr = <0xa0>;
++		qcom,cci-master = <0>;
++		reg = <0x1>;
++		qcom,cmm-data-support;
++		qcom,cmm-data-offset = <10>;
++		qcom,cmm-data-size = <20>;
++		qcom,num-blocks = <1>;
++		qcom,page0 = <0 0x0 2 0x0 1 0>;
++		qcom,poll0 = <0 0x0 2 0x0 1 0>;
++		qcom,mem0 = <0x1030 0x0 2 0x0 1 0>;
++		cam_vio-supply = <&pm8953_l6>;
++		cam_vdig-supply = <&pm8953_l2>;
++		cam_vaf-supply = <&pm8953_l17>;
++		cam_vana-supply = <&pm8953_l22>;
++		qcom,cam-vreg-name = "cam_vio", "cam_vdig", "cam_vaf", "cam_vana";
++		qcom,cam-vreg-min-voltage = <0 1100000 2850000 2900000>;
++		qcom,cam-vreg-max-voltage = <0 1100000 2850000 2900000>;
++		qcom,cam-vreg-op-mode = <0 105000 80000 80000>;
++		pinctrl-names = "cam_default", "cam_suspend";
++		pinctrl-0 = <&cam_sensor_mclk0_default &deen_cam_rear_default>;
++		pinctrl-1 = <&cam_sensor_mclk0_sleep &deen_cam_rear_sleep>;
++		gpios = <&tlmm 26 0>, <&tlmm 39 0>;
++		qcom,gpio-reset = <1>;
++		qcom,gpio-req-tbl-num = <0 1>;
++		qcom,gpio-req-tbl-flags = <1 0>;
++		qcom,gpio-req-tbl-label = "CAMIF_MCLK0", "CAM_RESET0";
++		qcom,cam-power-seq-type = "sensor_vreg", "sensor_vreg", "sensor_vreg", "sensor_gpio", "sensor_clk";
++		qcom,cam-power-seq-val = "cam_vana", "cam_vdig", "cam_vio", "sensor_gpio_reset", "sensor_cam_mclk";
++		qcom,cam-power-seq-cfg-val = <0 0 0 1 24000000>;
++		qcom,cam-power-seq-delay = <1 1 5 5 5>;
++		status = "ok";
++		clocks = <&clock_gcc clk_mclk0_clk_src>, <&clock_gcc clk_gcc_camss_mclk0_clk>;
++		clock-names = "cam_src_clk", "cam_clk";
++		qcom,clock-rates = <24000000 0>;
++	};
++
++	deen_eeprom2: qcom,eeprom@2 {
++		cell-index = <2>;
++		reg = <0x2>;
++		compatible = "qcom,eeprom";
++		qcom,slave-addr = <0x20>;
++		qcom,cci-master = <1>;
++		qcom,cmm-data-support;
++		qcom,cmm-data-offset = <10>;
++		qcom,cmm-data-size = <20>;
++		/* stock reads 36 blocks: 6 OTP pages (0x15..0x20) of 3 blocks each, twice */
++		qcom,num-blocks = <36>;
++		qcom,page0 = <1 0x0100 2 0x01 1 0>; qcom,poll0 = <0 0 2 0 1 0>; qcom,mem0 = <0 0 2 0 1 0>;
++		qcom,page1 = <1 0x0a02 2 0x15 1 0>; qcom,poll1 = <0 0 2 0 1 0>; qcom,mem1 = <0 0 2 0 1 0>;
++		qcom,page2 = <1 0x0a00 2 0x01 1 0>; qcom,poll2 = <0 0 2 0 1 0>; qcom,mem2 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page3 = <1 0x0100 2 0x01 1 0>; qcom,poll3 = <0 0 2 0 1 0>; qcom,mem3 = <0 0 2 0 1 0>;
++		qcom,page4 = <1 0x0a02 2 0x16 1 0>; qcom,poll4 = <0 0 2 0 1 0>; qcom,mem4 = <0 0 2 0 1 0>;
++		qcom,page5 = <1 0x0a00 2 0x01 1 0>; qcom,poll5 = <0 0 2 0 1 0>; qcom,mem5 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page6 = <1 0x0100 2 0x01 1 0>; qcom,poll6 = <0 0 2 0 1 0>; qcom,mem6 = <0 0 2 0 1 0>;
++		qcom,page7 = <1 0x0a02 2 0x17 1 0>; qcom,poll7 = <0 0 2 0 1 0>; qcom,mem7 = <0 0 2 0 1 0>;
++		qcom,page8 = <1 0x0a00 2 0x01 1 0>; qcom,poll8 = <0 0 2 0 1 0>; qcom,mem8 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page9 = <1 0x0100 2 0x01 1 0>; qcom,poll9 = <0 0 2 0 1 0>; qcom,mem9 = <0 0 2 0 1 0>;
++		qcom,page10 = <1 0x0a02 2 0x18 1 0>; qcom,poll10 = <0 0 2 0 1 0>; qcom,mem10 = <0 0 2 0 1 0>;
++		qcom,page11 = <1 0x0a00 2 0x01 1 0>; qcom,poll11 = <0 0 2 0 1 0>; qcom,mem11 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page12 = <1 0x0100 2 0x01 1 0>; qcom,poll12 = <0 0 2 0 1 0>; qcom,mem12 = <0 0 2 0 1 0>;
++		qcom,page13 = <1 0x0a02 2 0x19 1 0>; qcom,poll13 = <0 0 2 0 1 0>; qcom,mem13 = <0 0 2 0 1 0>;
++		qcom,page14 = <1 0x0a00 2 0x01 1 0>; qcom,poll14 = <0 0 2 0 1 0>; qcom,mem14 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page15 = <1 0x0100 2 0x01 1 0>; qcom,poll15 = <0 0 2 0 1 0>; qcom,mem15 = <0 0 2 0 1 0>;
++		qcom,page16 = <1 0x0a02 2 0x1a 1 0>; qcom,poll16 = <0 0 2 0 1 0>; qcom,mem16 = <0 0 2 0 1 0>;
++		qcom,page17 = <1 0x0a00 2 0x01 1 0>; qcom,poll17 = <0 0 2 0 1 0>; qcom,mem17 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page18 = <1 0x0100 2 0x01 1 0>; qcom,poll18 = <0 0 2 0 1 0>; qcom,mem18 = <0 0 2 0 1 0>;
++		qcom,page19 = <1 0x0a02 2 0x1b 1 0>; qcom,poll19 = <0 0 2 0 1 0>; qcom,mem19 = <0 0 2 0 1 0>;
++		qcom,page20 = <1 0x0a00 2 0x01 1 0>; qcom,poll20 = <0 0 2 0 1 0>; qcom,mem20 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page21 = <1 0x0100 2 0x01 1 0>; qcom,poll21 = <0 0 2 0 1 0>; qcom,mem21 = <0 0 2 0 1 0>;
++		qcom,page22 = <1 0x0a02 2 0x1c 1 0>; qcom,poll22 = <0 0 2 0 1 0>; qcom,mem22 = <0 0 2 0 1 0>;
++		qcom,page23 = <1 0x0a00 2 0x01 1 0>; qcom,poll23 = <0 0 2 0 1 0>; qcom,mem23 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page24 = <1 0x0100 2 0x01 1 0>; qcom,poll24 = <0 0 2 0 1 0>; qcom,mem24 = <0 0 2 0 1 0>;
++		qcom,page25 = <1 0x0a02 2 0x1d 1 0>; qcom,poll25 = <0 0 2 0 1 0>; qcom,mem25 = <0 0 2 0 1 0>;
++		qcom,page26 = <1 0x0a00 2 0x01 1 0>; qcom,poll26 = <0 0 2 0 1 0>; qcom,mem26 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page27 = <1 0x0100 2 0x01 1 0>; qcom,poll27 = <0 0 2 0 1 0>; qcom,mem27 = <0 0 2 0 1 0>;
++		qcom,page28 = <1 0x0a02 2 0x1e 1 0>; qcom,poll28 = <0 0 2 0 1 0>; qcom,mem28 = <0 0 2 0 1 0>;
++		qcom,page29 = <1 0x0a00 2 0x01 1 0>; qcom,poll29 = <0 0 2 0 1 0>; qcom,mem29 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page30 = <1 0x0100 2 0x01 1 0>; qcom,poll30 = <0 0 2 0 1 0>; qcom,mem30 = <0 0 2 0 1 0>;
++		qcom,page31 = <1 0x0a02 2 0x1f 1 0>; qcom,poll31 = <0 0 2 0 1 0>; qcom,mem31 = <0 0 2 0 1 0>;
++		qcom,page32 = <1 0x0a00 2 0x01 1 0>; qcom,poll32 = <0 0 2 0 1 0>; qcom,mem32 = <0x40 0x0a04 2 0 1 0>;
++		qcom,page33 = <1 0x0100 2 0x01 1 0>; qcom,poll33 = <0 0 2 0 1 0>; qcom,mem33 = <0 0 2 0 1 0>;
++		qcom,page34 = <1 0x0a02 2 0x20 1 0>; qcom,poll34 = <0 0 2 0 1 0>; qcom,mem34 = <0 0 2 0 1 0>;
++		qcom,page35 = <1 0x0a00 2 0x01 1 0>; qcom,poll35 = <0 0 2 0 1 0>; qcom,mem35 = <0x40 0x0a04 2 0 1 0>;
++		cam_vdig-supply = <&pm8953_l23>;
++		cam_vio-supply = <&pm8953_l6>;
++		cam_vana-supply = <&pm8953_l22>;
++		qcom,cam-vreg-name = "cam_vdig", "cam_vio", "cam_vana";
++		qcom,cam-vreg-min-voltage = <1200000 0 2900000>;
++		qcom,cam-vreg-max-voltage = <1200000 0 2900000>;
++		qcom,cam-vreg-op-mode = <105000 0 80000>;
++		pinctrl-names = "cam_default", "cam_suspend";
++		pinctrl-0 = <&cam_sensor_mclk1_default &deen_cam_front_default>;
++		pinctrl-1 = <&cam_sensor_mclk1_sleep &deen_cam_front_sleep>;
++		gpios = <&tlmm 27 0>, <&tlmm 130 0>;
++		qcom,gpio-standby = <1>;	/* G7 (river) s5k4h7 lib sequences STANDBY, not RESET: same pin */
++		qcom,gpio-reset = <1>;
++		qcom,gpio-req-tbl-num = <0 1>;
++		qcom,gpio-req-tbl-flags = <1 0>;
++		qcom,gpio-req-tbl-label = "CAMIF_MCLK2", "CAM_RESET2";
++		qcom,cam-power-seq-type = "sensor_vreg", "sensor_vreg", "sensor_vreg", "sensor_gpio", "sensor_clk";
++		qcom,cam-power-seq-val = "cam_vana", "cam_vdig", "cam_vio", "sensor_gpio_reset", "sensor_cam_mclk";
++		qcom,cam-power-seq-cfg-val = <0 0 0 1 24000000>;
++		qcom,cam-power-seq-delay = <1 1 5 5 5>;
++		status = "ok";
++		clocks = <&clock_gcc clk_mclk1_clk_src>, <&clock_gcc clk_gcc_camss_mclk1_clk>;
++		clock-names = "cam_src_clk", "cam_clk";
++		qcom,clock-rates = <24000000 0>;
++	};
++
++	qcom,camera@0 {
++		cell-index = <0>;
++		compatible = "qcom,camera";
++		reg = <0x0>;
++		qcom,csiphy-sd-index = <0>;
++		qcom,csid-sd-index = <0>;
++		qcom,mount-angle = <90>;
++		qcom,led-flash-src = <&led_flash0>;
++		qcom,actuator-src = <&deen_actuator0>;
++		qcom,eeprom-src = <&deen_eeprom0>;
++		cam_vio-supply = <&pm8953_l6>;
++		cam_vdig-supply = <&pm8953_l2>;
++		cam_vaf-supply = <&pm8953_l17>;
++		cam_vana-supply = <&pm8953_l22>;
++		qcom,cam-vreg-name = "cam_vio", "cam_vdig", "cam_vaf", "cam_vana";
++		qcom,cam-vreg-min-voltage = <0 1200000 2850000 2900000>;
++		qcom,cam-vreg-max-voltage = <0 1200000 2850000 2900000>;
++		qcom,cam-vreg-op-mode = <0 105000 100000 80000>;
++		pinctrl-names = "cam_default", "cam_suspend";
++		pinctrl-0 = <&cam_sensor_mclk0_default &deen_cam_rear_default>;
++		pinctrl-1 = <&cam_sensor_mclk0_sleep &deen_cam_rear_sleep>;
++		gpios = <&tlmm 26 0>, <&tlmm 39 0>;
++		qcom,gpio-reset = <1>;
++		qcom,gpio-req-tbl-num = <0 1>;
++		qcom,gpio-req-tbl-flags = <1 0>;
++		qcom,gpio-req-tbl-label = "CAMIF_MCLK0", "CAM_RESET0";
++		qcom,sensor-position = <0>;
++		qcom,sensor-mode = <0>;
++		qcom,cci-master = <0>;
++		status = "ok";
++		clocks = <&clock_gcc clk_mclk0_clk_src>, <&clock_gcc clk_gcc_camss_mclk0_clk>;
++		clock-names = "cam_src_clk", "cam_clk";
++		qcom,clock-rates = <24000000 0>;
++	};
++
++	qcom,camera@1 {
++		cell-index = <1>;
++		compatible = "qcom,camera";
++		reg = <0x1>;
++		qcom,csiphy-sd-index = <1>;
++		qcom,csid-sd-index = <1>;
++		qcom,mount-angle = <90>;
++		qcom,eeprom-src = <&deen_eeprom1>;
++		cam_vdig-supply = <&pm8953_l6>;
++		cam_vana-supply = <&pm8953_l22>;
++		cam_vio-supply = <&pm8953_l6>;
++		qcom,cam-vreg-name = "cam_vdig", "cam_vio", "cam_vana";
++		qcom,cam-vreg-min-voltage = <1800000 0 2900000>;
++		qcom,cam-vreg-max-voltage = <1800000 0 2900000>;
++		qcom,cam-vreg-op-mode = <200000 0 80000>;
++		pinctrl-names = "cam_default", "cam_suspend";
++		pinctrl-0 = <&cam_sensor_mclk2_default &deen_cam_rear1_default>;
++		pinctrl-1 = <&cam_sensor_mclk2_sleep &deen_cam_rear1_sleep>;
++		gpios = <&tlmm 28 0>, <&tlmm 40 0>, <&tlmm 132 0>;
++		qcom,gpio-reset = <1>;
++		qcom,gpio-standby = <2>;
++		qcom,gpio-req-tbl-num = <0 1 2>;
++		qcom,gpio-req-tbl-flags = <1 0 0>;
++		qcom,gpio-req-tbl-label = "CAMIF_MCLK1", "CAM_RESET1", "CAM_STANDBY1";
++		qcom,sensor-position = <0>;
++		qcom,sensor-mode = <0>;
++		qcom,cci-master = <0>;
++		status = "ok";
++		clocks = <&clock_gcc clk_mclk2_clk_src>, <&clock_gcc clk_gcc_camss_mclk2_clk>;
++		clock-names = "cam_src_clk", "cam_clk";
++		qcom,clock-rates = <24000000 0>;
++	};
++
++	qcom,camera@2 {
++		cell-index = <2>;
++		compatible = "qcom,camera";
++		reg = <0x2>;
++		qcom,csiphy-sd-index = <2>;
++		qcom,csid-sd-index = <2>;
++		qcom,mount-angle = <90>;
++		qcom,led-flash-src = <&deen_led_flash1>;
++		qcom,eeprom-src = <&deen_eeprom2>;
++		cam_vdig-supply = <&pm8953_l23>;
++		cam_vio-supply = <&pm8953_l6>;
++		cam_vana-supply = <&pm8953_l22>;
++		qcom,cam-vreg-name = "cam_vdig", "cam_vio", "cam_vana";
++		qcom,cam-vreg-min-voltage = <1200000 0 2900000>;
++		qcom,cam-vreg-max-voltage = <1200000 0 2900000>;
++		qcom,cam-vreg-op-mode = <105000 0 80000>;
++		qcom,gpio-no-mux = <0>;
++		pinctrl-names = "cam_default", "cam_suspend";
++		pinctrl-0 = <&cam_sensor_mclk1_default &deen_cam_front_default>;
++		pinctrl-1 = <&cam_sensor_mclk1_sleep &deen_cam_front_sleep>;
++		gpios = <&tlmm 27 0>, <&tlmm 130 0>;
++		qcom,gpio-standby = <1>;	/* G7 (river) s5k4h7 lib sequences STANDBY, not RESET: same pin */
++		qcom,gpio-reset = <1>;
++		qcom,gpio-req-tbl-num = <0 1>;
++		qcom,gpio-req-tbl-flags = <1 0>;
++		qcom,gpio-req-tbl-label = "CAMIF_MCLK2", "CAM_RESET2";
++		qcom,sensor-position = <1>;
++		qcom,sensor-mode = <1>;
++		qcom,cci-master = <1>;
++		status = "ok";
++		clocks = <&clock_gcc clk_mclk1_clk_src>, <&clock_gcc clk_gcc_camss_mclk1_clk>;
++		clock-names = "cam_src_clk", "cam_clk";
++		qcom,clock-rates = <24000000 0>;
++	};
++};
++
++/* deen flash: PMI8950 channel 0 = rear LED, channel 1 = front LED (river's flash lib drives every
++ * source of a node, so one shared node lit both). Split per camera; the switch LED is shared
++ * (drivers/.../msm_flash.c deen_shared_switch). */
++&led_flash0 {
++	qcom,flash-source = <&pmi8950_flash0>;
++	qcom,torch-source = <&pmi8950_torch0>;
++};
++
++/ {
++	deen_led_flash1: qcom,camera-flash-front {
++		cell-index = <1>;
++		compatible = "qcom,camera-flash";
++		qcom,flash-type = <1>;
++		qcom,flash-source = <&pmi8950_flash1>;
++		qcom,torch-source = <&pmi8950_torch1>;
++		qcom,switch-source = <&pmi8950_switch>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/qcom/msm8953-deen-min.dts b/arch/arm64/boot/dts/qcom/msm8953-deen-min.dts
+new file mode 100755
+index 000000000..d185aee3c
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8953-deen-min.dts
+@@ -0,0 +1,277 @@
++/dts-v1/;
++#include "msm8953.dtsi"
++#include "pmi8950.dtsi"
++#include "msm8953-mtp.dtsi"
++#include "msm8953-pmi8950.dtsi"
++#include "msm8953-deen-panel.dtsi"
++#include "msm8953-deen-camera.dtsi"
++/ {
++	/* Moto LK rejects the 4.9 kernel unless model/root props match stock */
++	model = "deen";
++	compatible = "qcom,msm8953-deen", "qcom,msm8953-moto", "qcom,msm8953";
++	qcom,msm-id = <293 0x0>;
++	qcom,board-id = <0x4d 0xc100>;
++	/delete-property/ qcom,pmic-id;
++	/delete-property/ qcom,msm-name;
++	reserved-memory {
++		/* deen firmware carve-outs, from the stock 3.18 dtb; without them
++		 * the kernel used this memory and took SErrors / silent resets */
++		tzlog_bck_mem: tzlog_bck_region {
++			compatible = "removed-dma-pool";
++			no-map;
++			reg = <0x0 0xaefd2000 0x0 0x2000>;
++		};
++		wdog_cpuctx_mem: wdog_cpuctx_region {
++			compatible = "removed-dma-pool";
++			no-map;
++			reg = <0x0 0xaefd4000 0x0 0x2c000>;
++		};
++		/* Same layout as stock 3.18 so stock TWRP (booted from the
++		 * bootloader menu's Recovery Mode) shows the 4.9 log in pstore:
++		 * dump 0x3f800 @+0, console 0x40000 @+0x3f800, pmsg 0x40000 */
++		ramoops_mem: ramoops_mem@ef000000 {
++			compatible = "ramoops";
++			no-map;
++			reg = <0x0 0xef000000 0x0 0xc0000>;
++			record-size = <0x3f800>;
++			console-size = <0x40000>;
++			pmsg-size = <0x40000>;
++		};
++	};
++};
++
++/* MTP-only audio parts deen lacks; probing them hung the board in wcd9xxx_core_init */
++&cdc_us_euro_sw { status = "disabled"; };
++&cdc_comp_gpios { status = "disabled"; };
++&cdc_quin_mi2s_gpios { status = "disabled"; };
++&wsa881x_analog_vi_gpio { status = "disabled"; };
++&wsa881x_analog_clk_gpio { status = "disabled"; };
++&wsa881x_analog_reset_gpio { status = "disabled"; };
++&wcd_rst_gpio { status = "disabled"; };
++&wcd9335 { status = "disabled"; };
++
++/* deen touch: Novatek NT36xxx on BLSP1 QUP3, reset gpio64, irq gpio65 (from stock dtb) */
++&i2c_3 {
++	status = "okay";
++	novatek@62 {
++		compatible = "novatek,NVT-ts";
++		reg = <0x62>;
++		novatek,reset-gpio = <&tlmm 64 0x00>;
++		novatek,irq-gpio = <&tlmm 65 0x2001>;
++		novatek,def-max-resolution = <720 1520>;
++	};
++};
++
++/* stock deen reserves 0x84300000-0x86800000, not just the MTP's 0x85b00000-0x86800000 */
++&other_ext_mem {
++	reg = <0x0 0x84300000 0x0 0x2500000>;
++};
++
++/* first-stage mount fstab, from the stock deen dtb (Android init reads it from DT) */
++/ {
++	firmware {
++		android {
++			compatible = "android,firmware";
++			fstab {
++				compatible = "android,fstab";
++				vendor {
++					compatible = "android,vendor";
++					dev = "/dev/block/platform/soc/7824900.sdhci/by-name/vendor";
++					type = "ext4";
++					mnt_flags = "ro,barrier=1,discard";
++					fsmgr_flags = "wait,slotselect";
++					status = "ok";
++				};
++				oem {
++					compatible = "android,oem";
++					dev = "/dev/block/platform/soc/7824900.sdhci/by-name/oem";
++					type = "ext4";
++					mnt_flags = "ro,barrier=1,discard";
++					fsmgr_flags = "wait,slotselect";
++					status = "ok";
++				};
++				system {
++					status = "disable";
++				};
++			};
++		};
++	};
++};
++
++/* deen TZ expects the secure app region at 0x84300000 (32 MB), like stock 3.18;
++ * with the MTP's 0x85b00000 TZ rejects it and /dev/qseecom never appears (keymaster dies) */
++&qcom_seecom {
++	reg = <0x84300000 0x2000000>;
++	/delete-property/ qcom,commonlib64-loaded-by-uefi;
++	qcom,appsbl-qseecom-support;
++};
++
++/*
++ * deen audio, from the stock 3.18 dtb: internal pm8953 codec + NXP TFA9874
++ * speaker amp on QUAT MI2S (pins gpio135-138, sec_mi2s function, routed by
++ * the mic_ctl mux in msm_quat_mi2s_snd_startup). No WSA881x.
++ * Card name must stay "msm8953-snd-card" for the vendor audio HAL/ACDB.
++ */
++&soc {
++	deen_cdc_quat_mi2s_gpios: deen_cdc_pinctrl_quat {
++		compatible = "qcom,msm-cdc-pinctrl";
++		pinctrl-names = "aud_active", "aud_sleep";
++		pinctrl-0 = <&sec_tlmm_lines_act>;
++		pinctrl-1 = <&sec_tlmm_lines_sus>;
++	};
++};
++
++&int_codec {
++	qcom,model = "msm8953-snd-card";
++	qcom,msm-ext-pa = "quaternary";
++	qcom,msm-mbhc-hphl-swh = <1>;
++	qcom,msm-mbhc-gnd-swh = <1>;
++	qcom,msm-hs-micbias-type = "external";
++	qcom,msm-micbias2-ext-cap;
++	qcom,quat-mi2s-gpios = <&deen_cdc_quat_mi2s_gpios>;
++	deen,tfa987x-quat;
++	qcom,audio-routing =
++		"RX_BIAS", "MCLK",
++		"SPK_RX_BIAS", "MCLK",
++		"INT_LDO_H", "MCLK",
++		"RX_I2S_CLK", "MCLK",
++		"TX_I2S_CLK", "MCLK",
++		"MIC BIAS External", "Handset Mic",
++		"MIC BIAS External2", "Headset Mic",
++		"MIC BIAS External", "Secondary Mic",
++		"AMIC1", "MIC BIAS External",
++		"AMIC2", "MIC BIAS External2",
++		"AMIC3", "MIC BIAS External",
++		"ADC1_IN", "ADC1_OUT",
++		"ADC2_IN", "ADC2_OUT",
++		"ADC3_IN", "ADC3_OUT",
++		"PDM_IN_RX1", "PDM_OUT_RX1",
++		"PDM_IN_RX2", "PDM_OUT_RX2",
++		"PDM_IN_RX3", "PDM_OUT_RX3";
++	/delete-property/ qcom,cdc-us-euro-gpios;
++	/delete-property/ qcom,cdc-us-eu-gpios;
++	/delete-property/ qcom,cdc-comp-gpios;
++	/delete-property/ qcom,quin-mi2s-gpios;
++	/delete-property/ asoc-wsa-codec-names;
++	/delete-property/ asoc-wsa-codec-prefixes;
++	/delete-property/ msm-vdd-wsa-switch-supply;
++	/delete-property/ qcom,msm-vdd-wsa-switch-voltage;
++	/delete-property/ qcom,msm-vdd-wsa-switch-current;
++};
++
++&wsa881x_i2c_f { status = "disabled"; };
++&wsa881x_i2c_45 { status = "disabled"; };
++
++&i2c_2 {
++	status = "okay";
++	tfa9874@34 {
++		compatible = "nxp,tfa9874";
++		reg = <0x34>;
++		reset-gpio = <&tlmm 94 0>;
++		irq-gpio = <&tlmm 63 0>;
++	};
++};
++
++/* deen: stock deen camera rails run cam_vana (L22) at 2.9 V; base msm8953 caps it at 2.85 V */
++&pm8953_l22 {
++	regulator-max-microvolt = <2900000>;
++};
++
++/* deen charging: stock deen battery profiles (JE40, 3000 mAh, 4.4 V). Without them the FG reports
++ * "Unknown Battery" and smbcharger keeps battery charging disabled. Profile picked by the
++ * bootloader's /chosen mmi,battid serial (fg_get_serialnumber). */
++/ {
++	deen_batterydata: qcom,battery-data {
++			df-serialnum = "SB18C30735";
++	
++			qcom,je40-scud {
++				serialnum = "SB18C30735";
++				qcom,max-voltage-uv = <0x432380>;
++				qcom,nom-batt-capacity-mah = <0xbb8>;
++				qcom,batt-id-kohm = <0x00>;
++				qcom,battery-beta = <0xd6b>;
++				qcom,battery-type = "JE40-SCUD-3000mah";
++				qcom,chg-rslow-comp-c1 = <0x4464a0>;
++				qcom,chg-rslow-comp-c2 = <0x856081>;
++				qcom,chg-rs-to-rslow = <0xf81a6>;
++				qcom,chg-rslow-comp-thr = <0xbe>;
++				qcom,fg-cc-cv-threshold-mv = <0x1126>;
++				qcom,checksum = <0xbde7>;
++				qcom,gui-version = "PMI8950GUI - 2.0.0.16";
++				qcom,fg-profile-data = <0xd8830a7c 0x11808474 0x3a831573 0x677f2c80 0xe98110a0 0xeebf46d1 0x7d10e383 0x367c4480 0x1a753083 0x227a3b8c 0x96881f82 0xfb9b88c4 0x20d3680d 0xe20b0d5b 0x1470b2fd 0x71287945 0x29290000 0x694caf40 0x97380000 0x00 0x00 0xb570cf6a 0x4c8dd275 0x2f7d9a72 0xc741e78 0xe876c66b 0x4c663b99 0x37985bcc 0x5ca0710c 0x2800ff36 0xf0113003 0x0c>;
++			};
++	
++			qcom,je40-atl {
++				serialnum = "SB18C30734";
++				qcom,max-voltage-uv = <0x432380>;
++				qcom,nom-batt-capacity-mah = <0xbb8>;
++				qcom,batt-id-kohm = <0x00>;
++				qcom,battery-beta = <0xd6b>;
++				qcom,battery-type = "JE40-ATL-3000mAh";
++				qcom,chg-rslow-comp-c1 = <0x3188fc>;
++				qcom,chg-rslow-comp-c2 = <0x409615>;
++				qcom,chg-rs-to-rslow = <0xf75ed>;
++				qcom,chg-rslow-comp-thr = <0x9d>;
++				qcom,fg-cc-cv-threshold-mv = <0x1126>;
++				qcom,checksum = <0x53f4>;
++				qcom,gui-version = "PMI8950GUI - 2.0.0.16";
++				qcom,fg-profile-data = <0xcb837e77 0x1c800f75 0x3c834873 0xb84bc80 0xf081c59b 0x57bfbcd0 0x74100688 0xe17dc181 0x2c7c3683 0x7d792087 0xa4832682 0x639bd3bf 0xbad1710e 0xbc0bbb5a 0x1470b2fd 0x3f374244 0x43380000 0x9647443b 0x1e320000 0x00 0x00 0x2870936a 0x3a84d881 0xab750f6a 0xa46cac78 0x736f6a62 0x943f4da8 0x1e22637f 0x64a0710c 0x2800ff36 0xf0113003 0x0c>;
++			};
++		};
++};
++
++&qpnp_fg {
++	qcom,battery-data = <&deen_batterydata>;
++	qcom,fg-cc-cv-threshold-mv = <4390>;
++	qcom,fg-cutoff-voltage-mv = <3200>;
++};
++
++&qpnp_smbcharger {
++	qcom,float-voltage-mv = <4400>;
++	qcom,fastchg-current-ma = <3000>;
++	qcom,max-usbin-current-ma = <3000>;
++	qcom,charge-unknown-battery;
++};
++
++/* deen fingerprint: Egistec ET5xx, SPI owned by TZ (egtzappfingerprint); kernel only does
++ * power/reset/irq and /dev/esfp0 (drivers/input/misc/ets_fps.c, CONFIG_INPUT_EGISTEC_FPS) */
++&tlmm {
++	deen_fps_active: deen_fps_active {
++		mux {
++			pins = "gpio8", "gpio36", "gpio12";
++			function = "gpio";
++		};
++		config {
++			pins = "gpio8", "gpio36", "gpio12";
++			drive-strength = <2>;
++			bias-pull-up;
++			output-high;
++		};
++	};
++	deen_fps_int: deen_fps_int {
++		mux {
++			pins = "gpio48";
++			function = "gpio";
++		};
++		config {
++			pins = "gpio48";
++			drive-strength = <2>;
++			input-enable;
++		};
++	};
++};
++
++&soc {
++	et320 {
++		compatible = "egistec,et516";
++		status = "okay";
++		interrupt-parent = <&tlmm>;
++		interrupts = <48 0>;
++		egistec,gpio_irq = <&tlmm 48 0>;
++		egistec,gpio_rst = <&tlmm 8 0>;
++		egistec,gpio_ldo1p8_en = <&tlmm 36 0>;
++		egistec,gpio_ldo3p3_en = <&tlmm 12 0>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&deen_fps_active &deen_fps_int>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/qcom/msm8953-deen-panel.dtsi b/arch/arm64/boot/dts/qcom/msm8953-deen-panel.dtsi
+new file mode 100755
+index 000000000..625ca37fb
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8953-deen-panel.dtsi
+@@ -0,0 +1,131 @@
++/* deen panel: Novatek 586 HD video (copied from stock 3.18 deen dtb) */
++&mdss_mdp {
++	dsi_mot_nova_586_hd_vid: qcom,mdss_dsi_mot_nova_586_hd_vid_v0 {
++		compatible = "qcom,mdss-dsi-panel";
++		qcom,mdss-dsi-panel-name = "mipi_mot_vid_nova_hd_586";
++		qcom,mdss-dsi-panel-supplier = "nova";
++		qcom,mdss-dsi-panel-type = "dsi_video_mode";
++		qcom,mdss-dsi-panel-framerate = <0x3c>;
++		qcom,mdss-dsi-virtual-channel-id = <0x00>;
++		qcom,mdss-dsi-stream = <0x00>;
++		qcom,mdss-dsi-panel-width = <0x2d0>;
++		qcom,mdss-dsi-panel-height = <0x5f0>;
++		qcom,mdss-pan-physical-width-dimension = <0x40>;
++		qcom,mdss-pan-physical-height-dimension = <0x87>;
++		qcom,mdss-dsi-h-front-porch = <0x148>;
++		qcom,mdss-dsi-h-back-porch = <0x20>;
++		qcom,mdss-dsi-h-pulse-width = <0x04>;
++		qcom,mdss-dsi-h-sync-skew = <0x00>;
++		qcom,mdss-dsi-v-back-porch = <0x08>;
++		qcom,mdss-dsi-v-front-porch = <0x06>;
++		qcom,mdss-dsi-v-pulse-width = <0x02>;
++		qcom,mdss-dsi-h-left-border = <0x00>;
++		qcom,mdss-dsi-h-right-border = <0x00>;
++		qcom,mdss-dsi-v-top-border = <0x00>;
++		qcom,mdss-dsi-v-bottom-border = <0x00>;
++		qcom,mdss-dsi-bpp = <0x18>;
++		qcom,mdss-dsi-underflow-color = <0xff>;
++		qcom,mdss-dsi-border-color = <0x00>;
++		qcom,mdss-dsi-on-command = [15 00 00 00 00 00 02 51 cc 15 00 00 00 00 00 02 53 2c 15 00 00 00 00 00 02 55 01 05 00 00 00 00 00 01 29 05 01 00 00 64 00 01 11];
++		qcom,mdss-dsi-off-command = <0x5010000 0xa000128 0x5010000 0x78000110>;
++		qcom,mdss-dsi-on-command-state = "dsi_lp_mode";
++		qcom,mdss-dsi-off-command-state = "dsi_lp_mode";
++		qcom,mdss-dsi-cabc-ui-command = [15 01 00 00 00 00 02 55 01];
++		qcom,mdss-dsi-cabc-ui-command-state = "dsi_hs_mode";
++		qcom,mdss-dsi-cabc-mv-command = [15 01 00 00 00 00 02 55 03];
++		qcom,mdss-dsi-cabc-mv-command-state = "dsi_hs_mode";
++		qcom,mdss-dsi-cabc-dis-command = [15 01 00 00 00 00 02 55 00];
++		qcom,mdss-dsi-cabc-dis-command-state = "dsi_hs_mode";
++		qcom,mdss-dsi-hbm-on-command = [15 01 00 00 00 00 02 51 ff];
++		qcom,mdss-dsi-hbm-on-command-state = "dsi_hs_mode";
++		qcom,mdss-dsi-hbm-off-command = [15 01 00 00 00 00 02 51 cc];
++		qcom,mdss-dsi-hbm-off-command-state = "dsi_hs_mode";
++		qcom,mdss-dsi-hbm-type = "lcd-dcs-wled";
++		qcom,mdss-dsi-h-sync-pulse = <0x00>;
++		qcom,mdss-dsi-traffic-mode = "burst_mode";
++		qcom,mdss-dsi-bllp-eof-power-mode;
++		qcom,mdss-dsi-bllp-power-mode;
++		qcom,mdss-dsi-hfp-power-mode;
++		qcom,mdss-dsi-lane-0-state;
++		qcom,mdss-dsi-lane-1-state;
++		qcom,mdss-dsi-lane-2-state;
++		qcom,mdss-dsi-lane-3-state;
++		qcom,mdss-dsi-panel-timings-phy-v2 = <0x201c0607 0x30304a0 0x201c0607 0x30304a0 0x201c0607 0x30304a0 0x201c0607 0x30304a0 0x20130506 0x30304a0>;
++		qcom,mdss-dsi-t-clk-post = <0x0b>;
++		qcom,mdss-dsi-t-clk-pre = <0x24>;
++		qcom,mdss-dsi-bl-min-level = <0x01>;
++		qcom,mdss-dsi-bl-max-level = <0xfff>;
++		qcom,mdss-dsi-dma-trigger = "trigger_sw";
++		qcom,mdss-dsi-mdp-trigger = "none";
++		qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_wled";
++		qcom,mdss-dsi-reset-sequence = <0x01 0x0a 0x00 0x01 0x01 0x0a>;
++		qcom,mdss-dsi-lp11-init;
++		qcom,mdss-dsi-tx-eot-append;
++		qcom,esd-check-enabled;
++		qcom,mdss-dsi-panel-status-command = [06 01 00 01 05 00 02 0a 08];
++		qcom,mdss-dsi-panel-status-command-state = "dsi_lp_mode";
++		qcom,mdss-dsi-panel-status-check-mode = "reg_read";
++		qcom,mdss-dsi-panel-status-value = <0x9c>;
++		qcom,mdss-dsi-panel-status-read-length = <0x01>;
++		qcom,mdss-dsi-panel-status-valid-params = <0x01>;
++
++		qcom,panel-supply-entries {
++			#address-cells = <0x01>;
++			#size-cells = <0x00>;
++
++			qcom,panel-supply-entry@0 {
++				reg = <0x01>;
++				qcom,supply-name = "vddio_disp";
++				qcom,supply-min-voltage = <0x1b7740>;
++				qcom,supply-max-voltage = <0x1b7740>;
++				qcom,supply-enable-load = <0x186a0>;
++				qcom,supply-disable-load = <0x64>;
++			};
++
++			qcom,panel-supply-entry@1 {
++				reg = <0x02>;
++				qcom,supply-name = "vsp_disp";
++				qcom,supply-min-voltage = <0x5b8d80>;
++				qcom,supply-max-voltage = <0x5b8d80>;
++				qcom,supply-enable-load = <0x186a0>;
++				qcom,supply-disable-load = <0x64>;
++			};
++
++			qcom,panel-supply-entry@2 {
++				reg = <0x03>;
++				qcom,supply-name = "vsn_disp";
++				qcom,supply-min-voltage = <0x5b8d80>;
++				qcom,supply-max-voltage = <0x5b8d80>;
++				qcom,supply-enable-load = <0x186a0>;
++				qcom,supply-disable-load = <0x64>;
++				qcom,supply-post-on-sleep = <0x03>;
++				qcom,supply-pre-off-sleep = <0x05>;
++				qcom,supply-post-off-sleep = <0x01>;
++			};
++		};
++	};
++};
++
++&tlmm {
++	deen_dsi_active: deen_dsi_active {
++		mux { pins = "gpio61"; function = "gpio"; };
++		config { pins = "gpio61"; drive-strength = <8>; bias-disable; };
++	};
++	deen_dsi_suspend: deen_dsi_suspend {
++		mux { pins = "gpio61"; function = "gpio"; };
++		config { pins = "gpio61"; drive-strength = <2>; bias-pull-down; output-high; };
++	};
++};
++
++&mdss_dsi0 {
++	qcom,dsi-pref-prim-pan = <&dsi_mot_nova_586_hd_vid>;
++	pinctrl-names = "mdss_default", "mdss_sleep";
++	pinctrl-0 = <&deen_dsi_active>;
++	pinctrl-1 = <&deen_dsi_suspend>;
++	/delete-property/ qcom,platform-te-gpio;
++	/delete-property/ qcom,platform-bklight-en-gpio;
++	qcom,platform-reset-gpio = <&tlmm 61 0>;
++	vddio_disp-supply = <&pm8953_l6>;
++	vsp_disp-supply = <&lab_regulator>;
++	vsn_disp-supply = <&ibb_regulator>;
++};
+diff --git a/drivers/gpu/trace/Makefile b/drivers/gpu/trace/Makefile
+new file mode 100644
+index 000000000..0f5845134
+--- /dev/null
++++ b/drivers/gpu/trace/Makefile
+@@ -0,0 +1 @@
++obj-y += trace_gpu_mem.o
+diff --git a/drivers/gpu/trace/trace_gpu_mem.c b/drivers/gpu/trace/trace_gpu_mem.c
+new file mode 100644
+index 000000000..d047fc001
+--- /dev/null
++++ b/drivers/gpu/trace/trace_gpu_mem.c
+@@ -0,0 +1,8 @@
++// SPDX-License-Identifier: GPL-2.0
++/* GPU memory trace points (backport for deen 4.9) */
++#include <linux/module.h>
++
++#define CREATE_TRACE_POINTS
++#include <trace/events/gpu_mem.h>
++
++EXPORT_TRACEPOINT_SYMBOL(gpu_mem_total);
+diff --git a/drivers/misc/deen_dualrole.c b/drivers/misc/deen_dualrole.c
+new file mode 100644
+index 000000000..c86f96c60
+--- /dev/null
++++ b/drivers/misc/deen_dualrole.c
+@@ -0,0 +1,107 @@
++// SPDX-License-Identifier: GPL-2.0
++/* deen: synthetic dual_role_usb port driven by the usb power_supply (see deen_dualrole.py) */
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/workqueue.h>
++#include <linux/usb/class-dual-role.h>
++
++static struct dual_role_phy_instance *dr;
++static struct work_struct chk_work;
++static int last_present = -1;
++
++static int usb_present(void)
++{
++	union power_supply_propval v = {0};
++	struct power_supply *psy = power_supply_get_by_name("usb");
++
++	if (!psy)
++		return 0;
++	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_PRESENT, &v))
++		v.intval = 0;
++	power_supply_put(psy);
++	return !!v.intval;
++}
++
++static enum dual_role_property props[] = {
++	DUAL_ROLE_PROP_SUPPORTED_MODES, DUAL_ROLE_PROP_MODE,
++	DUAL_ROLE_PROP_PR, DUAL_ROLE_PROP_DR,
++};
++
++static int get_prop(struct dual_role_phy_instance *d, enum dual_role_property p,
++		    unsigned int *val)
++{
++	int on = usb_present();
++
++	switch (p) {
++	case DUAL_ROLE_PROP_SUPPORTED_MODES:
++		*val = DUAL_ROLE_SUPPORTED_MODES_UFP; break;
++	case DUAL_ROLE_PROP_MODE:
++		*val = on ? DUAL_ROLE_PROP_MODE_UFP : DUAL_ROLE_PROP_MODE_NONE; break;
++	case DUAL_ROLE_PROP_PR:
++		*val = on ? DUAL_ROLE_PROP_PR_SNK : DUAL_ROLE_PROP_PR_NONE; break;
++	case DUAL_ROLE_PROP_DR:
++		*val = on ? DUAL_ROLE_PROP_DR_DEVICE : DUAL_ROLE_PROP_DR_NONE; break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int is_writeable(struct dual_role_phy_instance *d, enum dual_role_property p)
++{
++	return 0;
++}
++
++static const struct dual_role_phy_desc desc = {
++	.name = "otg_default",
++	.supported_modes = DUAL_ROLE_SUPPORTED_MODES_UFP,
++	.properties = props,
++	.num_properties = ARRAY_SIZE(props),
++	.get_property = get_prop,
++	.property_is_writeable = is_writeable,
++};
++
++static void chk(struct work_struct *w)
++{
++	int on = usb_present();
++
++	if (on != last_present) {
++		last_present = on;
++		if (!IS_ERR_OR_NULL(dr))
++			dual_role_instance_changed(dr);
++	}
++}
++
++static int psy_evt(struct notifier_block *nb, unsigned long ev, void *data)
++{
++	struct power_supply *psy = data;
++
++	/* atomic notifier: defer the (sleeping) property read */
++	if (ev == PSY_EVENT_PROP_CHANGED && psy && psy->desc &&
++	    !strcmp(psy->desc->name, "usb"))
++		schedule_work(&chk_work);
++	return NOTIFY_OK;
++}
++static struct notifier_block nb = { .notifier_call = psy_evt };
++
++static int __init deen_dualrole_init(void)
++{
++	struct platform_device *pd;
++
++	pd = platform_device_register_simple("deen_dualrole", -1, NULL, 0);
++	if (IS_ERR(pd))
++		return PTR_ERR(pd);
++	INIT_WORK(&chk_work, chk);
++	dr = devm_dual_role_instance_register(&pd->dev, &desc);
++	if (IS_ERR(dr)) {
++		pr_err("deen_dualrole: register failed %ld\n", PTR_ERR(dr));
++		return PTR_ERR(dr);
++	}
++	power_supply_reg_notifier(&nb);
++	schedule_work(&chk_work);
++	pr_info("deen_dualrole: synthetic UFP port registered\n");
++	return 0;
++}
++late_initcall(deen_dualrole_init);
++MODULE_LICENSE("GPL v2");
+diff --git a/drivers/misc/deen_hb.c b/drivers/misc/deen_hb.c
+new file mode 100644
+index 000000000..f70856ca8
+--- /dev/null
++++ b/drivers/misc/deen_hb.c
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-2.0
++/* deen: boot-time heartbeat for chasing the A17 odrefresh hang */
++#include <linux/kthread.h>
++#include <linux/delay.h>
++#include <linux/init.h>
++#include <linux/mm.h>
++#include <linux/vmstat.h>
++#include <linux/sched.h>
++#include <linux/jiffies.h>
++
++static int deen_hb_fn(void *unused)
++{
++	int i;
++
++	for (i = 0; i < 120 && !kthread_should_stop(); i++) {
++		msleep(5000);
++		pr_info("deen_hb: free=%lukB dirty=%lukB wb=%lukB running=%lu iowait=%lu\n",
++			global_page_state(NR_FREE_PAGES) << (PAGE_SHIFT - 10),
++			global_node_page_state(NR_FILE_DIRTY) << (PAGE_SHIFT - 10),
++			global_node_page_state(NR_WRITEBACK) << (PAGE_SHIFT - 10),
++			nr_running(), nr_iowait());
++	}
++	return 0;
++}
++
++static int __init deen_hb_init(void)
++{
++	kthread_run(deen_hb_fn, NULL, "deen_hb");
++	return 0;
++}
++late_initcall(deen_hb_init);
+diff --git a/include/trace/events/gpu_mem.h b/include/trace/events/gpu_mem.h
+new file mode 100644
+index 000000000..eb1c404b6
+--- /dev/null
++++ b/include/trace/events/gpu_mem.h
+@@ -0,0 +1,40 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * GPU memory trace points (backport of upstream include/trace/events/gpu_mem.h for deen 4.9)
++ */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM gpu_mem
++
++#if !defined(_TRACE_GPU_MEM_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _TRACE_GPU_MEM_H
++
++#include <linux/tracepoint.h>
++
++TRACE_EVENT(gpu_mem_total,
++
++	TP_PROTO(uint32_t gpu_id, uint32_t pid, uint64_t size),
++
++	TP_ARGS(gpu_id, pid, size),
++
++	TP_STRUCT__entry(
++		__field(uint32_t, gpu_id)
++		__field(uint32_t, pid)
++		__field(uint64_t, size)
++	),
++
++	TP_fast_assign(
++		__entry->gpu_id = gpu_id;
++		__entry->pid = pid;
++		__entry->size = size;
++	),
++
++	TP_printk("gpu_id=%u pid=%u size=%llu",
++		__entry->gpu_id,
++		__entry->pid,
++		__entry->size)
++);
++
++#endif /* _TRACE_GPU_MEM_H */
++
++/* This part must be outside protection */
++#include <trace/define_trace.h>
+diff --git a/sound/soc/codecs/deen_stub.c b/sound/soc/codecs/deen_stub.c
+new file mode 100644
+index 000000000..30ca4c2b7
+--- /dev/null
++++ b/sound/soc/codecs/deen_stub.c
+@@ -0,0 +1 @@
++/* deen bring-up: keeps sound/soc/codecs/built-in.o non-empty when no Moto codec is selected */
