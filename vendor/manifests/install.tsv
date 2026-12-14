@@ -6,7 +6,7 @@ etc/camera/mot_s5k4h7_chromatix.xml	29dfbcdccb6d3f1e0a58294c9122797b	0	0	0644	u:
 etc/camera/mot_s5k5e9_chromatix.xml	250dd2a2556feeb7f29819a65e6c5816	0	0	0644	u:object_r:vendor_configs_file:s0	river:etc/camera/mot_s5k5e9_chromatix.xml
 etc/fstab.qcom.orig	de07d42114a0256f20708e8468fbc14d	0	0	0644	u:object_r:vendor_configs_file:s0	stock:etc/fstab.qcom
 etc/init/android.hardware.light-service.deen.rc	712114c86dabcb43393162430445f148	0	0	0644	u:object_r:vendor_configs_file:s0	overlay
-etc/init/zz-deen.rc	9fadab041d66976d580013e691b4e466	0	0	0644	u:object_r:vendor_configs_file:s0	overlay
+etc/init/zz-deen.rc	4ce58558af4af81019f8c75a30be117a	0	0	0644	u:object_r:vendor_configs_file:s0	overlay
 etc/selinux/vendor_sepolicy.cil.orig	9a69c4be7800dd9692a6a1a11fbad77e	0	0	0644	u:object_r:vendor_configs_file:s0	stock:etc/selinux/vendor_sepolicy.cil
 etc/ueventd.rc	c18a65adac85cb9c530a7b48e9dc7d77	0	0	0644	u:object_r:vendor_configs_file:s0	stock:ueventd.rc
 etc/vintf/manifest.xml.orig	9fc01fcd2a5dad0caf8e646b79b2d5ae	0	0	0644	u:object_r:vendor_configs_file:s0	stock:etc/vintf/manifest.xml

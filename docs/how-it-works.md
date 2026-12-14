@@ -98,6 +98,7 @@ copies bind-mounted from vendor; the patchers are kept in `system/tools/` for re
 - ACDB audio calibration paths.
 - Bind mounts for the files above.
 - Camera aux exposure.
+- Touch boost: CPUs at 1.4 GHz or more for 120 ms after each touch (the vendor's own boost never applies).
 
 **Our own HALs.**
 - `vendor/hals/lights`: Android 17 has no HIDL lights fallback, so this is a minimal AIDL ILights
