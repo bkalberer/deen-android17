@@ -20,7 +20,10 @@ and it writes nothing.
 - TWRP: https://xdaforums.com/t/twrp-3-7-0-9-0-unofficial-for-motorola-one-deen.4802102/
   (`twrp-deen-3.7.0_9.0.img`, 24.7 MB, sha256
   `b519fec830b0f14ca47282292592d866c61e98aba7fce9a8f2b360fd8af252b7`; the image only, not the installer zip)
-- River firmware: search for the exact build name above on a Motorola firmware mirror.
+- River firmware: https://mirrors-obs-2.lolinet.com/firmware/lenomola/2019/river/official/TIMBR/
+  (`XT1962-4_RIVER_RETBR_10_QPUS30.52-33-11_cid50_subsidy-DEFAULT_regulatory-DEFAULT_CFC.xml.zip`,
+  2.26 GB, sha256 `d24faceb72a31b9abfc998b7df2437f081bd0afe5c644f3a2f6e3be91c6f59ba`). lolinet moves old
+  firmware to this archive mirror and deletes it after about six years, so keep a copy.
 - Capri files: `vendor/tools/fetch_capri.sh capri` downloads them.
 
 ## Getting the raw images
