@@ -1,5 +1,5 @@
 #!/bin/sh
-# Make boot.img for deen Android 17 from YOUR stock aosp_deen 12L boot image and our kernel.
+# Make boot.img for deen Android 17 from YOUR stock Pixel Experience 12.1 (aosp_deen) boot image and our kernel.
 #   boot/mkboot.sh STOCK_BOOT.img build/kernel-out/Image.gz-dtb build/boot.img
 # - ramdisk_usb.py adds USB configfs setup to the ramdisk (the 4.9 kernel has no android_usb)
 # - repack.py swaps the kernel and appends the command line below; header os_version and

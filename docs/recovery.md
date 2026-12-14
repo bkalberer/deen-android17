@@ -23,11 +23,11 @@ adb shell dd if=/tmp/boot_b-YYYYMMDD-HHMMSS.img of=/dev/block/bootdevice/by-name
 `/tmp` in TWRP is RAM, and the vendor image is 512 MiB. If push fails, write straight from
 `/sdcard` instead.
 
-## Back to the aosp_deen 12L ROM
+## Back to the Pixel Experience 12.1 ROM
 
 1. Restore `stock_vendor.img` and `stock_boot.img` from [sources.md](sources.md) as above.
 2. Reflash the ROM's system image to `system_b`.
-3. Format data. The 12L ROM expects encrypted userdata.
+3. Format data. Pixel Experience expects encrypted userdata.
 
 ## A kernel that doesn't boot
 

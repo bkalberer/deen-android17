@@ -50,7 +50,7 @@ mkdir -p /tmp/deenv
 umount /tmp/deenv 2>/dev/null
 mount -t ext4 -o rw $VEND /tmp/deenv || abort "cannot mount $VEND"
 V=/tmp/deenv
-# Each file below must be either the stock aosp_deen 12L version or our already-patched one.
+# Each file below must be either the stock Pixel Experience 12.1 (aosp_deen) version or our already-patched one.
 while read f stock ours; do
   m=$(md5sum "$V/$f" 2>/dev/null | cut -d' ' -f1)
   [ "$m" = "$stock" ] || [ "$m" = "$ours" ] || abort "vendor$T/$f is neither stock nor patched ($m). Wrong base vendor? See docs/install.md"

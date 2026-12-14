@@ -55,7 +55,7 @@ This builds on other people's work:
 - **eyzner** for the LineageOS 24 GSI builds;
 - **TrebleDroid / phhusson** for the GSI patches, including the old-kernel fixes the 20261210 build carries;
 - **LineageOS** for Android and the Moto G7 (sdm632) 4.9 kernel this port starts from;
-- the **aosp_deen 12L** ROM's author, whose vendor and boot image are the base here;
+- the author of the **Pixel Experience 12.1** build for deen, whose vendor and boot image are the base here;
 - the **TWRP** maintainers for deen.
 
 ## License

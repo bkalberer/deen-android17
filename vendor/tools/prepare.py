@@ -9,7 +9,7 @@ repo, and then checked against the md5 that the file has on a working phone
 Usage (Linux or WSL; needs python3, debugfs (e2fsprogs), simg2img (android-sdk-libsparse-utils), patch):
 
   vendor/tools/prepare.py \
-      --stock-vendor  vendor_b_backup.img     # raw ext4 of the aosp_deen 12L vendor (see docs/install.md)
+      --stock-vendor  vendor_b_backup.img     # raw ext4 of the Pixel Experience 12.1 vendor (see docs/install.md)
       --river-vendor  river_vendor.img        # vendor image from TIMBR_RIVER_QPUS30.52-33-11 (Moto G7)
       --vndk30-apex   lineage-24.0-20261210-UNOFFICIAL-EXT4-arm64_buN4.img   # or the APEX itself
       --capri-dir     capri/                  # 3 audio HAL libs from the Moto G10 (capri) dump

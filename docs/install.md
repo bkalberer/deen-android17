@@ -11,14 +11,14 @@ the bootloader falls back to slot a.
 
 ```
 slot a: boot_a = TWRP            (untouched by this guide)
-slot b: boot_b = 4.9 kernel + aosp_deen ramdisk
-        vendor_b = aosp_deen 12L vendor + this repo's changes
+slot b: boot_b = 4.9 kernel + Pixel Experience ramdisk (only used for recovery boots)
+        vendor_b = Pixel Experience 12.1 vendor + this repo's changes
         system_b = LineageOS 24 GSI, patched by system/patch-gsi.sh
 ```
 
 ## 0. Base system
 
-1. Install the **aosp_deen 12L** ROM on slot b, following its own instructions.
+1. Install the **Pixel Experience 12.1** ROM (see [sources.md](sources.md)) on slot b, following its own instructions.
 2. Boot it once.
 3. Boot TWRP on slot a.
 4. Back up `vendor_b` and `boot_b` exactly as described in [sources.md](sources.md#getting-the-raw-images).
@@ -69,7 +69,7 @@ The zip and `build/system.img` contain proprietary files from your downloads. Do
    ```
    In TWRP, go to Install and choose the zip. The zip:
    - backs up `vendor_b` and `boot_b` to `/sdcard/deen-backup/`;
-   - checks that `vendor_b` is the aosp_deen 12L vendor;
+   - checks that `vendor_b` is the Pixel Experience 12.1 vendor;
    - installs 187 files and flashes `boot.img` to `boot_b`.
 
    `slot_b` in the file name selects the target slot.

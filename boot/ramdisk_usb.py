@@ -1,5 +1,6 @@
 """Make a copy of a v1 boot image whose ramdisk's init.recovery.usb.rc also sets up
 adb through USB configfs (the 4.9 kernel has no legacy /sys/class/android_usb).
+That file exists when TWRP was installed into the boot image; otherwise the ramdisk is kept.
 usage: ramdisk_usb.py SRC.img OUT.img"""
 import struct, sys, gzip, hashlib
 src, out = sys.argv[1:3]
@@ -74,9 +75,15 @@ pad = lambda n: (n + ps - 1) // ps * ps
 kernel = b[ps: ps + ks]
 entries = parse_newc(gzip.decompress(b[ps + pad(ks): ps + pad(ks) + rs]))
 hit = [e for e in entries if e[1] == b'init.recovery.usb.rc']
-assert len(hit) == 1
-if CONFIGFS_RC not in hit[0][2]:
-    hit[0][2] = hit[0][2] + CONFIGFS_RC
+if len(hit) == 1:
+    # TWRP installed into this boot image: give its recovery mode adb on 4.9
+    if CONFIGFS_RC not in hit[0][2]:
+        hit[0][2] = hit[0][2] + CONFIGFS_RC
+else:
+    # The ROM's own ramdisk (e.g. straight from the Pixel Experience zip). Normal boots never use
+    # it (skip_initramfs); only recovery mode on this slot would, and that recovery gets no adb
+    # on 4.9. Use TWRP on slot a for recovery work, as docs/install.md does.
+    print('ramdisk_usb: no init.recovery.usb.rc (not a TWRP ramdisk): ramdisk left as it is')
 ramdisk = gzip.compress(write_newc(entries), 9)
 
 hdr = bytearray(b[:1648])
