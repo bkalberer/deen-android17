@@ -14,7 +14,9 @@
 set -e
 SRC=${1:?usage: patch-gsi.sh GSI.img OUT.img [WORKDIR]}; I=${2:?OUT.img}; W=$3
 # The work folder needs about 6 GB. Not /tmp: on WSL and many distros that is a small RAM disk.
+SRC=$(realpath "$SRC"); I=$(realpath -m "$I")
 if [ -z "$W" ]; then mkdir -p "$(dirname "$I")"; W=$(mktemp -d "$(dirname "$I")/patch-gsi-work.XXXXXX"); trap 'rm -rf "$W"' EXIT; fi
+W=$(realpath -m "$W")
 R=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$W"
 [ -x "$R/deen_init1/deen_init1" ] || sh "$R/deen_init1/build.sh"

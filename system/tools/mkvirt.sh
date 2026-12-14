@@ -7,6 +7,7 @@
 #        (AVBTOOL=/path/to/avbtool.py; from https://android.googlesource.com/platform/external/avb).
 set -e
 I=${1:?usage: mkvirt.sh SYSTEM.img WORKDIR}; V=${2:?WORKDIR}
+I=$(realpath "$I"); V=$(realpath -m "$V")   # this script cds into V
 T=$(cd "$(dirname "$0")" && pwd)
 AVBTOOL=${AVBTOOL:?set AVBTOOL=/path/to/avbtool.py}
 mkdir -p "$V"; cd "$V"
