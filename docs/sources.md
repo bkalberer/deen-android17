@@ -55,7 +55,8 @@ slot a for recovery work (as install.md does).
 simg2img vendor.img_sparsechunk.* river_vendor.img
 ```
 
-Sparse images are fine as inputs; `prepare.py` converts them itself.
+Sparse images are fine as inputs; `prepare.py` converts them itself. The joined image starts with a
+128 KiB Motorola `MOT_PIV` header before the ext4 filesystem; `prepare.py` skips that too.
 
 ## Why each third-party file
 

@@ -58,6 +58,29 @@ class Ext4:
             print('  %s is sparse, converting' % name)
             run(['simg2img', path, raw])
             self.path = raw
+        with open(self.path, 'rb') as f:
+            head = f.read(16)
+        if head[:4] == b'MOTO':
+            # Motorola firmware puts a MOT_PIV header (128 KiB) in front of the ext4 filesystem.
+            off = self.find_ext4(self.path)
+            raw = os.path.join(work, name + '.ext4.img')
+            print('  %s has a Motorola %s header, ext4 starts at %d' % (name, head[8:16].decode(errors='replace'), off))
+            with open(self.path, 'rb') as i, open(raw, 'wb') as o:
+                i.seek(off)
+                for chunk in iter(lambda: i.read(1 << 20), b''):
+                    o.write(chunk)
+            if self.path != path:
+                os.remove(self.path)
+            self.path = raw
+
+    @staticmethod
+    def find_ext4(path):
+        with open(path, 'rb') as f:
+            for off in range(0, 1 << 20, 4096):
+                f.seek(off + 0x438)
+                if f.read(2) == b'\x53\xef':
+                    return off
+        die('%s: no ext4 filesystem in the first 1 MiB' % path)
 
     def dump(self, src, dst):
         os.makedirs(os.path.dirname(dst) or '.', exist_ok=True)
