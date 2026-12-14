@@ -16,6 +16,9 @@ SRC=${1:-$R/build/kernel-src}
 OUT=${2:-$R/build/kernel-out}
 BASE=$(cat "$R/kernel/BASE_COMMIT" | awk '{print $1}')
 [ -n "$CLANG_DIR" ] && export PATH=$CLANG_DIR:$PATH
+# The kernel banner (/proc/version, Settings > About) records who built it, where, and the local
+# time zone. Keep your user name and host name out of kernels you share.
+export KBUILD_BUILD_USER=${KBUILD_BUILD_USER:-deen} KBUILD_BUILD_HOST=${KBUILD_BUILD_HOST:-android17} TZ=UTC
 
 if [ ! -d "$SRC/.git" ]; then
   git clone https://github.com/LineageOS/android_kernel_motorola_sdm632 "$SRC"
